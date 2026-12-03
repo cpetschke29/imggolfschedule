@@ -22,7 +22,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/styles.css">
+<link rel="stylesheet" href="css/styles.css?v=20261203s">
 
 </head>
 <body>
@@ -134,7 +134,7 @@
       <label><span id="dslab">Start</span><input id="dstart" type="time" step="900"></label>
       <label><span id="delab">End</span><input id="dend" type="time" step="900"></label>
     </div>
-    <div class="row2" id="dteerow"><label>Tee time <small>optional, you can edit it</small><input id="dtee" type="time" step="300"></label><label>Start type<select id="dteelab"><option>Tee time</option><option>Shotgun</option></select></label></div>
+    <div class="row2" id="dteerow"><label>Tee time <small id="dteehint">optional, you can edit it</small><input id="dtee" type="time" step="300"></label><label>Start type<select id="dteelab"><option>Tee time</option><option>Shotgun</option></select></label></div>
     <label id="dteeoffrow">Tee time after the bus leaves <small>used when this event is dropped in</small><select id="dteeoff"></select></label>
     <label id="ddurrow">Length <small>how long a new event is when you drop it in</small><select id="ddur"></select></label>
     <div id="dzrow">
@@ -416,8 +416,8 @@
 <script src="js/vendor/xlsx.bundle.js"></script>
 <script src="js/vendor/Sortable.min.js"></script>
 <script src="js/core.js"></script>
-<script src="js/sync.js"></script>
+<script src="js/sync.js?v=20261203r"></script>
 <script src="js/sample-data.js"></script>
-<script src="js/app.js"></script>
+<script src="js/app.js?v=20261203s"></script>
 </body>
 </html>

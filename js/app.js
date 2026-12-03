@@ -195,7 +195,9 @@ function fullDaySession(wk){
         if(spec&&!mine.length)return;
         var lab=isCamp(s)?'CAMP':String(s.name||'').trim().toUpperCase();
         /* each card remembers which tab it came from, so an AM or PM tag can sit on the right tile */
-        t.cards=t.cards.concat(mine.map(function(cd){var k=Object.assign({},cd);k._ses=lab;if(spec&&!own)k._grp=coachKey(p.name);return k}));
+        t.cards=t.cards.concat(mine.map(function(cd){var k=Object.assign({},cd);k._ses=lab;if(spec&&!own){k._grp=coachKey(p.name);
+          /* Matt H also sees whether that group is on a Train or Compete week (that tab's program for the group) */
+          if(isFuncCoach(coachFilter)&&String(p.program||'').trim()){var gp=String(p.program).trim();k._gprog=gp===gp.toUpperCase()?gp.charAt(0)+gp.slice(1).toLowerCase():gp}}return k}));
         function when(map,n){var a=map[n]=map[n]||[];if(a.indexOf(lab)<0)a.push(lab)}
         (c.tags||[]).forEach(function(n){if(t.tags.indexOf(n)<0)t.tags.push(n);when(t.tagWhen,n)});
         if(!t.weather&&c.weather)t.weather=c.weather;
@@ -783,13 +785,14 @@ function cardHtml(x,sess,conf,ro,j){
   var det=lines.map(esc).join('<br>')+(notes.length?'<div class="cd cnote">'+notes.map(esc).join('<br>')+'</div>':'');
   lines=lines.concat(notes);
   var cm=trip?esc(z):(fmtRange(rs0,re0)+(z?'<span class="cz"><i class="sep"> \u00B7 </i>'+esc(z)+'</span>':''));
-  var tip=c.title+(c._grp?'\nGroup: '+c._grp:'')+'\n'+fmtRange(rs0,re0)+(z?'\n'+z:'')+(lines.length?'\n'+lines.join('\n'):'')+(cf?'\n\u26A0 '+confText(cf):'')+(jt?'\n\u25CF '+jt:'');
+  var tip=c.title+(c._grp?'\nGroup: '+c._grp+(c._gprog?' ('+c._gprog+' week)':''):'')+'\n'+fmtRange(rs0,re0)+(z?'\n'+z:'')+(lines.length?'\n'+lines.join('\n'):'')+(cf?'\n\u26A0 '+confText(cf):'')+(jt?'\n\u25CF '+jt:'');
   if(ghost)return '<div class="card ghostc" title="'+esc(tip+'\nEdit it in the '+c.from+' tab.')+'" style="--c:'+cat.color+';top:'+top+'px;height:'+hp+'px;left:calc('+(x.lane/x.lanes*100)+'% + 2px);width:calc('+(100/x.lanes)+'% - 4px)">'+
     '<div class="ct">'+esc(c.title)+'</div>'+(cm?'<div class="cm">'+cm+'</div>':'')+(det?'<div class="cd">'+det+'</div>':'')+
     (ro?'':'<div class="cact"><button class="x" data-act="delghost" data-src="'+c.src+'" title="Delete this event (it also removes the '+esc(c.from)+' part)" aria-label="Delete event">×</button></div>')+'</div>';
   var tb=(c._tagBadges||[]).map(function(n){return '<span class="ctag" style="--chip:'+tagColor(n)+'">'+esc(n)+'</span>'}).join('');
-  return '<div class="card'+(hp<42&&!split?' short':'')+(tb?' hastags':'')+(cf?' warn':'')+(c.end>sess.tEnd?' longev':'')+(split?' segev':'')+((!split&&!(c.zones&&c.zones.length))?' nozone':'')+'" data-id="'+c.id+'" data-act="edit" title="'+esc(tip)+'" style="--c:'+(c.color||cat.color)+';top:'+top+'px;height:'+hp+'px;left:calc('+(x.lane/x.lanes*100)+'% + 2px);width:calc('+(100/x.lanes)+'% - 4px)">'+
-    '<div class="ct">'+esc(c.title)+'</div>'+(c._grp?'<div class="cgrp">'+esc(c._grp)+'</div>':'')+(cm?'<div class="cm">'+cm+'</div>':'')+(det?'<div class="cd">'+det+'</div>':'')+
+  /* phone: a short box that shares the row with another one (AR - BOYS beside Nutrition - GIRLS) puts its name on top and its time right under it; a tight tile gets slightly smaller text so the zones are not cut off */
+  return '<div class="card'+(hp<42&&!split?' short':'')+(hp<42&&!split&&hp>=30?(x.lanes>1?' stk':' stk1'):'')+(hp>=42&&hp<64&&!split?' tight':'')+(tb?' hastags':'')+(cf?' warn':'')+(c.end>sess.tEnd?' longev':'')+(split?' segev':'')+((!split&&!(c.zones&&c.zones.length))?' nozone':'')+'" data-id="'+c.id+'" data-act="edit" title="'+esc(tip)+'" style="--c:'+(c.color||cat.color)+';top:'+top+'px;height:'+hp+'px;left:calc('+(x.lane/x.lanes*100)+'% + 2px);width:calc('+(100/x.lanes)+'% - 4px)">'+
+    '<div class="ct">'+esc(c.title)+'</div>'+(c._grp?'<div class="cgrp">'+esc(c._grp)+(c._gprog?'<i class="gprog"> · '+esc(c._gprog)+'</i>':'')+'</div>':'')+(cm?'<div class="cm">'+cm+'</div>':'')+(det?'<div class="cd">'+det+'</div>':'')+
     (jt?'<div class="cjoin">'+esc(jt)+'</div><span class="joinbadge" title="'+esc(jt)+'" aria-label="'+esc(jt)+'"></span>':'')+
     (cf?'<span class="wbadge" aria-label="Zone overlap">\u26A0</span>':'')+
     (tb?'<div class="ctags">'+tb+'</div>':'')+
@@ -967,7 +970,8 @@ function mobTrim(s,md,fd){
   });
   if(!any){lo=540;hi=720}
   /* from the hour the first event starts to the hour the last one ends (3:45 ends the day at 4:00) */
-  var a=Math.max(s.tStart,Math.floor(lo/60)*60),b=Math.min(s.tEnd,Math.ceil(hi/60)*60);
+  /* plus a quarter hour of room when the last event ends on the hour, so the day does not stop abruptly at the line (4:00 shows until 4:15) */
+  var a=Math.max(s.tStart,Math.min(Math.floor(lo/60)*60,lo-15)),b=Math.min(s.tEnd,Math.max(Math.ceil(hi/60)*60,hi+15));
   if(b-a<120){b=Math.min(s.tEnd,a+120);if(b-a<120)a=Math.max(s.tStart,b-120)}
   var t=Object.assign({},s);t.tStart=a;t.tEnd=b;t._none=!any;
   return t;
@@ -1050,7 +1054,35 @@ function renderGrid(){
   $('#grid').innerHTML=h;
   placeProgChips(s);
   markToday(s);
+  fitShort();
 }
+/* a short box (30 minutes or less) shows its whole name and its time: if they don't fit in the box, the text is made a little smaller (down to 9px) instead of being cut off with "..." */
+function fitShort(){
+  var cards=document.querySelectorAll('#grid .card.short');
+  cards.forEach(function(c){
+    var ct=c.querySelector('.ct');if(!ct)return;
+    var kids=Array.prototype.filter.call(c.children,function(k){return k.classList&&(k.classList.contains('ct')||k.classList.contains('cm')||k.classList.contains('cgrp'))});
+    var cm=c.querySelector('.cm'),stk=c.classList.contains('stk')||(c.classList.contains('stk1')&&!isMobile());
+    ct.style.removeProperty('font-size');if(cm)cm.style.removeProperty('font-size');
+    var save=kids.map(function(k){return k.style.cssText});
+    kids.forEach(function(k){k.style.flex='none';k.style.maxWidth='none';k.style.width='auto';k.style.overflow='visible';k.style.whiteSpace='nowrap'});
+    var cs=getComputedStyle(c),gap=parseFloat(cs.columnGap)||0;
+    var avail=c.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight)-4;
+    var base=parseFloat(getComputedStyle(ct).fontSize)||12,fs=base;
+    function need(){
+      if(stk)return Math.max.apply(null,kids.map(function(k){return k.offsetWidth}));
+      return kids.reduce(function(a,k){return a+k.offsetWidth},0)+gap*Math.max(0,kids.length-1);
+    }
+    while(fs>9&&need()>avail){
+      fs-=0.5;
+      ct.style.setProperty('font-size',fs+'px','important');
+      if(cm)cm.style.setProperty('font-size',Math.max(8.5,fs-1)+'px','important');
+    }
+    kids.forEach(function(k,i){var fz=k.style.getPropertyValue('font-size'),pr=k.style.getPropertyPriority('font-size');k.style.cssText=save[i];if(fz)k.style.setProperty('font-size',fz,pr)});
+  });
+}
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){try{fitShort()}catch(e){}});
+window.addEventListener('resize',function(){clearTimeout(window.__fs);window.__fs=setTimeout(function(){try{fitShort()}catch(e){}},150)});
 /* A coach's full day can be COMPETE in the AM and TRAIN in the PM. When the programs differ, each is labelled with its tab:
    on a phone they stack ("COMPETE | AM", "TRAIN | PM"); on a wide screen the PM one sits beside where the PM starts. */
 function progsDiffer(p){
@@ -2332,13 +2364,30 @@ document.addEventListener('change',function(e){
   mutate(function(){ids.forEach(function(id){var f=findCard(id);if(f){if(v)f.card.driver=v;else delete f.card.driver}})});
 });
 function renderTrips(){
-  var s=cur(),t=s.trips,nd=s.days.length,ro=mode==='coach';
-  var days=computeTrips(state,s),nt=0;
-  if(ro&&coachFilter)days=days.map(function(d,j){return d.filter(function(g){return g.pods.some(function(n){if(isSpecView(coachFilter)){return s.pods.some(function(p){return p.name===n&&specDay(p.cells[j],p)})}return s.pods.some(function(p){return p.name===n&&podVisibleFor(p)})})})});
+  var s=cur(),ro=mode==='coach',fd=ro&&!!coachFilter&&fdOn(),mob=isMobile();
+  /* does this trip belong to the coach who picked their name (their group, or a day tagged for their specialty)? */
+  function mine(sx,g,j){return g.pods.some(function(n){return sx.pods.some(function(p){return p.name===n&&(isSpecView(coachFilter)?specDay(p.cells[j],p):podVisibleFor(p))})})}
+  var days;
+  if(fd){
+    /* My Day: the trips from the AM, the PM and the camp tab together, in time order */
+    var ss=fdSessions(weekOf(s)).sort(function(a,b){return a.tStart-b.tStart});
+    s=ss.filter(function(x){return !isCamp(x)})[0]||ss[0];
+    days=s.days.map(function(){return []});
+    ss.forEach(function(sx){computeTrips(state,sx).forEach(function(d,j){if(days[j])days[j]=days[j].concat(d.filter(function(g){return mine(sx,g,j)}))})});
+    days.forEach(function(d){d.sort(function(a,b){return a.start-b.start||a.course.localeCompare(b.course)})});
+  }else{
+    days=computeTrips(state,s);
+    if(ro&&coachFilter)days=days.map(function(d,j){return d.filter(function(g){return mine(s,g,j)})});
+  }
+  var t=s.trips,nd=s.days.length,nt=0,dayIx=null;
+  /* phone: only the trips of the day they are looking at */
+  if(ro&&coachFilter&&mob&&!inPrint){dayIx=mobDay(s);days=[days[dayIx]||[]];nd=1}
   days.forEach(function(d){nt=Math.max(nt,d.length)});
+  /* the Transportation section shows on the phone and on My Day only when this coach has a trip (nothing empty to scroll past) */
+  $('#boardwrap').classList.toggle('showtrips',ro&&!!coachFilter&&nt>0&&(fd||mob));
   var h='<div class="gridin" style="--nd:'+nd+'"><div class="trh">'+(ro?'<span class="tlabel">'+esc(t.label)+'</span>':'<input class="tlabel" data-p="trips.label" value="'+esc(t.label)+'" aria-label="Transportation heading">')+'<div class="tlgo">'+(ro||!unlocked?'':'<button type="button" class="tlopen" data-trans="open" title="Open the week’s transportation page" aria-label="Open the transportation page">↗</button>')+'</div>';
   /* an empty date fills in from the week (Monday 11/30, Tuesday 12/1...); a date you type is kept */
-  t.dates.forEach(function(d,i){d=d||dayDateText(s,i);h+=ro?'<span class="tdate">'+esc(d)+'</span>':'<input class="tdate" data-p="trips.dates.'+i+'" value="'+esc(d)+'" placeholder="Date" aria-label="Trip date">'});
+  t.dates.forEach(function(d,i){if(dayIx!=null&&i!==dayIx)return;d=d||dayDateText(s,i);h+=ro?'<span class="tdate">'+esc(d)+'</span>':'<input class="tdate" data-p="trips.dates.'+i+'" value="'+esc(d)+'" placeholder="Date" aria-label="Trip date">'});
   h+='</div>';
   if(!nt)h+='<div class="empty">No bus trips yet. Add an On course event and its trip appears here.</div>';
   for(var k=0;k<nt;k++){
@@ -2360,7 +2409,18 @@ function renderTrips(){
         '<div class="tline"><span>Depart</span>'+fmtT(g.start,true)+'</div>'+
         (tees?'<div class="tline"><span>'+(g.label==='Shotgun'?'Shotgun':'Tee')+'</span>'+tees+'</div>':'')+
         '<div class="tline"><span>Pick up</span>'+fmtT(g.end,true)+'</div></div>'+drv+'</div>'+
-        (function(){var f=findCard(g.ids[0]),jt=f?joinText(s,f.card,f.j):'';return jt?'<div class="tjoin"><i></i>'+esc(jt)+'</div>':''})()+
+        (function(){
+          /* the trip's first event may sit in the AM, the PM or the camp tab of My Day */
+          var jt='';
+          (fd?fdSessions(weekOf(cur())):[s]).some(function(sx){
+            for(var i=0;i<sx.pods.length;i++)for(var jj=0;jj<sx.pods[i].cells.length;jj++){
+              var cs=sx.pods[i].cells[jj].cards;
+              for(var k2=0;k2<cs.length;k2++)if(cs[k2].id===g.ids[0]){jt=joinText(sx,cs[k2],jj);return true}
+            }
+            return false;
+          });
+          return jt?'<div class="tjoin"><i></i>'+esc(jt)+'</div>':'';
+        })()+
         '<small class="tpods">'+esc(g.pods.join(', '))+'</small></div>';
     });
     h+='</div>';
@@ -2416,9 +2476,27 @@ function locked(){return !unlocked||(mode==='coach'&&!!state.coachLocked)}
   window.addEventListener('click',function(e){
     if(unlocked||!inArea(e))return;
     var b=e.target.closest('[data-act],[data-rh]');
+    /* a coach can't edit an event, but tapping one that shares a zone shows who they share it with */
+    if(b&&b.dataset.act==='edit'&&b.classList.contains('card')&&mode==='coach'){showShare(b);e.preventDefault();e.stopImmediatePropagation();return}
     if(b&&(b.dataset.rh||!OK[b.dataset.act])){e.preventDefault();e.stopImmediatePropagation()}
   },true);
 })();
+/* tap an event (coach view): who is sharing its zones, and the Camp bus note. The text is already built into the card's hover note. */
+function showShare(card){
+  var lines=String(card.getAttribute('title')||'').split('\n'),out=[];
+  lines.forEach(function(l){if(l.indexOf('⚠ ')===0)out.push('Sharing: '+l.slice(2).replace(/; /g,'\n'));else if(l.indexOf('● ')===0)out.push(l.slice(2))});
+  if(!out.length)return;
+  var t=card.querySelector('.ct');
+  toast((t?t.textContent+'\n':'')+out.join('\n'),false,true);
+  shareOpen=true;
+}
+/* the "who is sharing" message goes away as soon as the coach touches anywhere else (a swipe, a tap, another day) */
+var shareOpen=false;
+document.addEventListener('pointerdown',function(e){
+  if(!shareOpen)return;
+  if(e.target.closest&&e.target.closest('#toast'))return;
+  shareOpen=false;hideToast();
+},true);
 document.addEventListener('pointerdown',function(e){
   if(e.pointerType==='mouse'&&e.button!==0)return;
   if(locked()||D)return;
@@ -2545,8 +2623,10 @@ function finishDrag(){
     var nc={id:uid(),cat:t.cat,title:t.title,details:t.details,zones:(t.zones||[]).slice(),start:tg.start,end:tg.start+tg.dur,tee:(catOf(t.cat).trip&&t.teeOff!=null)?tg.start+t.teeOff:null,teeLabel:'Tee time',load:''};
     if(t.color)nc.color=t.color;
     if(t.holes){nc.holes=t.holes;nc.course=t.course||'';nc.title=courseTitle(t.holes,nc.course)}
+    /* a non-golf trip: it goes on the bus trips and the tee page, but has no tee time. The editor opens so you can type where it is going */
+    if(t.noTee){nc.holes=0;nc.course='';nc.tee=null}
     mutate(function(){s.pods[tg.i].cells[tg.j].cards.push(nc)});
-    if(t.holes&&!nc.course){setTimeout(function(){var f=findCard(nc.id);if(f)openEditor({kind:'card',id:nc.id},f.card)},0)}
+    if(t.noTee||(t.holes&&!nc.course)){setTimeout(function(){var f=findCard(nc.id);if(f)openEditor({kind:'card',id:nc.id},f.card)},0)}
     else alertCard(nc.id);
   }
 }
@@ -2653,6 +2733,8 @@ function syncCourse(){
   $('#dcourselab').style.display=(struct&&!isTpl)?'':'none';
   $('#dcourserow').style.gridTemplateColumns=(struct&&!isTpl)?'':'1fr';
   $('#dtitrow').style.display=struct?'none':'';
+  /* a non-golf trip ("Other") does not need a tee time */
+  var th=$('#dteehint');if(th)th.textContent=(trip&&!struct)?'not needed for a non-golf trip, leave it blank':'optional, you can edit it';
   $('#dcoursetxtrow').style.display=(struct&&!isTpl&&$('#dcourse').value==='__other__')?'':'none';
 }
 function rebuildCourses(){
@@ -3090,6 +3172,12 @@ function coachListNames(){
   if(!state.coachList)state.coachList=['Malcolm','Ryan','Whitney','Jinyu','Evan','Lindsay','Brad','Charlotta','Larry','Kip','Matt F','Matt H','Karyn','Kev Collins','Jim'];
   return state.coachList;
 }
+/* admin staff: not in any group, only listed so PTO, weekend notes and coverage show who is away or covering. Set in Edit mode, Customize, Admin staff. */
+function adminListNames(){return Array.isArray(state.adminList)?state.adminList:[]}
+function isAdminName(n){var k=normName(n);return !!k&&adminListNames().some(function(a){return normName(a)===k})&&!coachListNames().some(function(a){return normName(a)===k})}
+/* admin names that are not also coaches */
+function adminOnlyNames(){return adminListNames().filter(function(n){return isAdminName(n)})}
+function admCls(n){return isAdminName(n)?' adm':''}
 function staffIndex(){
   var m={},order=[];
   state.sessions.forEach(function(x){x.pods.forEach(function(p){
@@ -3204,7 +3292,7 @@ function renderNewsPage(){
   else h+='<div class="snotes">'+trav.map(function(x,k){
     return '<div class="snote r'+(k%3)+(ed?' edit':'')+'"'+(ed?' data-act="edittv" data-id="'+x.id+'"':'')+'><span class="stape"></span><div class="sname">'+esc(x.name)+'</div>'+
       (x.dates?'<div class="sdates">'+esc(x.dates)+'</div>':'')+
-      ((x.coaches||[]).length?'<div class="slab">Coaches traveling</div><div class="sco">'+x.coaches.map(function(n){return '<span>'+esc(n)+'</span>'}).join('')+'</div>':'')+
+      ((x.coaches||[]).length?'<div class="slab">Coaches traveling</div><div class="sco">'+x.coaches.map(function(n){return '<span'+(isAdminName(n)?' class="adm"':'')+'>'+esc(n)+'</span>'}).join('')+'</div>':'')+
       (x.note?'<div class="snt">'+esc(x.note)+'</div>':'')+'</div>';
   }).join('')+legacy.map(function(it,k){
     return '<div class="snote r'+((trav.length+k)%3)+(ed?' edit':'')+'"'+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'><span class="stape"></span><div class="sdates">'+esc(dayName(s,it.day||5))+'</div><div class="snt">'+esc(it.text)+'</div></div>';
@@ -3215,12 +3303,12 @@ function renderNewsPage(){
   else{
     h+='<div class="nout">'+pto.map(function(it){
       var mine=coachFilter&&coachKey(it.coach)===coachFilter;
-      return '<div class="opill'+(ed?' edit':'')+(mine?' mine':'')+'"'+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'><span class="oav">'+esc(initials(it.coach))+'</span><div><b>'+esc(it.coach)+'</b><small>'+esc(ptoDays(it,s))+(it.text?' · '+esc(it.text):'')+'</small></div></div>';
+      return '<div class="opill'+(ed?' edit':'')+(mine?' mine':'')+'"'+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'><span class="oav">'+esc(initials(it.coach))+'</span><div><b class="'+admCls(it.coach).trim()+'">'+esc(it.coach)+'</b><small>'+esc(ptoDays(it,s))+(it.text?' · '+esc(it.text):'')+'</small></div></div>';
     }).join('')+'</div>';
     var names=[];pto.forEach(function(it){if(names.indexOf(it.coach)<0)names.push(it.coach)});
     h+='<div class="nmat"><table><thead><tr><th></th>'+s.days.slice(0,5).map(function(d,i){return '<th>'+esc(dayShort(d.name))+'<small>'+esc(dlabel(i))+'</small></th>'}).join('')+'</tr></thead><tbody>'+
       names.map(function(n){
-        return '<tr><th>'+esc(n)+'</th>'+s.days.slice(0,5).map(function(d,i){
+        return '<tr><th'+(isAdminName(n)?' class="adm"':'')+'>'+esc(n)+'</th>'+s.days.slice(0,5).map(function(d,i){
           var cell='';
           pto.forEach(function(it){
             if(normName(it.coach)!==normName(n))return;
@@ -3245,7 +3333,7 @@ function renderNewsPage(){
         return '<div class="cvcard'+(ed?' edit':'')+'"'+(ed?' data-act="editcov" data-id="'+c.id+'"':'')+'><div class="cvh"><b>'+esc(c.name)+'</b><small>'+esc(days)+'</small></div><div class="cvc">'+
           ((c.coaches||[]).length?(c.coaches||[]).map(function(n){
             var f=fl[n];
-            return '<span class="cvp'+(f&&f.out?' out':(f?' dbl':''))+'" title="'+esc(f?(f.out?n+' is out on PTO for part of this event.':n+' is also covering '+f.dbl+' on overlapping days.'):'')+'">'+(f?'⚠ ':'')+esc(n)+'</span>';
+            return '<span class="cvp'+(f&&f.out?' out':(f?' dbl':''))+admCls(n)+'" title="'+esc(f?(f.out?n+' is out on PTO for part of this event.':n+' is also covering '+f.dbl+' on overlapping days.'):'')+'">'+(f?'⚠ ':'')+esc(n)+'</span>';
           }).join(''):'<span class="nempty">No coaches yet</span>')+'</div>'+(c.note?'<div class="cvn">'+esc(c.note)+'</div>':'')+'</div>';
       }).join('')+'</div>';
     }
@@ -3257,8 +3345,9 @@ var tvEdit=null,tvSel=[];
 function drawTvChips(){
   var st=staffIndex();
   var names=st.filter(function(x){return x.lead}).concat(st.filter(function(x){return !x.lead})).map(function(x){return x.name});
+  adminOnlyNames().forEach(function(n){if(names.indexOf(n)<0)names.push(n)});
   tvSel.forEach(function(n){if(names.indexOf(n)<0)names.push(n)});
-  $('#tvchips').innerHTML=names.map(function(n){return '<button type="button" class="cvchip" data-n="'+esc(n)+'" aria-pressed="'+(tvSel.indexOf(n)>=0)+'">'+esc(n)+'</button>'}).join('')||'<span class="note">Add pods first so coaches can be picked.</span>';
+  $('#tvchips').innerHTML=names.map(function(n){return '<button type="button" class="cvchip'+admCls(n)+'" data-n="'+esc(n)+'" aria-pressed="'+(tvSel.indexOf(n)>=0)+'">'+esc(n)+'</button>'}).join('')||'<span class="note">Add pods first so coaches can be picked.</span>';
 }
 function openTv(id){
   var x=id?(state.trav||[]).filter(function(t){return t.id===id})[0]:null;
@@ -3295,8 +3384,9 @@ function drawCvChips(){
   var st=staffIndex();
   var leads=st.filter(function(x){return x.lead}),others=st.filter(function(x){return !x.lead});
   var names=leads.concat(others).map(function(x){return x.name});
+  adminOnlyNames().forEach(function(n){if(names.indexOf(n)<0)names.push(n)});
   cvSel.forEach(function(n){if(names.indexOf(n)<0)names.push(n)});
-  $('#cvchips').innerHTML=names.map(function(n){return '<button type="button" class="cvchip" data-n="'+esc(n)+'" aria-pressed="'+(cvSel.indexOf(n)>=0)+'">'+esc(n)+'</button>'}).join('')||'<span class="note">Add pods first so coaches can be picked.</span>';
+  $('#cvchips').innerHTML=names.map(function(n){return '<button type="button" class="cvchip'+admCls(n)+'" data-n="'+esc(n)+'" aria-pressed="'+(cvSel.indexOf(n)>=0)+'">'+esc(n)+'</button>'}).join('')||'<span class="note">Add pods first so coaches can be picked.</span>';
 }
 function openCoverage(id){
   var s=cur(),c=id?(state.coverage||[]).filter(function(x){return x.id===id})[0]:null;
@@ -3371,11 +3461,11 @@ function openNews(id,kind,day){
   $('#nday').value=String(it?(it.day||0):(+day||0));
   nhalf=it&&it.half?Object.assign({},it.half):{};
   var st=staffIndex(),leads=st.filter(function(x){return x.lead}),others=st.filter(function(x){return !x.lead}),sel=it?it.coach:'';
-  var known=st.some(function(x){return x.name===sel});
+  var known=st.some(function(x){return x.name===sel})||isAdminName(sel);
   $('#ncoach').innerHTML=(sel&&!known?'<option selected>'+esc(sel)+'</option>':'')+
     '<optgroup label="Lead coaches">'+leads.map(function(x){return '<option'+(x.name===sel?' selected':'')+'>'+esc(x.name)+'</option>'}).join('')+'</optgroup>'+
-    (others.length?'<optgroup label="Coaches under a lead coach, or in Camp">'+others.map(function(x){return '<option value="'+esc(x.name)+'"'+(x.name===sel?' selected':'')+'>'+esc(x.name)+(x.under.length?' (with '+esc(x.under.join(', '))+')':'')+'</option>'}).join('')+'</optgroup>':'');
-  ndays=it?(it.days||[]).slice():[];
+    (others.length?'<optgroup label="Coaches under a lead coach, or in Camp">'+others.map(function(x){return '<option value="'+esc(x.name)+'"'+(x.name===sel?' selected':'')+'>'+esc(x.name)+(x.under.length?' (with '+esc(x.under.join(', '))+')':'')+'</option>'}).join('')+'</optgroup>':'')+
+    (adminOnlyNames().length?'<optgroup label="Admin staff">'+adminOnlyNames().map(function(n){return '<option value="'+esc(n)+'"'+(n===sel?' selected':'')+'>'+esc(n)+'</option>'}).join('')+'</optgroup>':'');  ndays=it?(it.days||[]).slice():[];
   drawNDays();
   $('#ntext').value=it?it.text:'';
   $('#ndel').style.display=it?'':'none';
@@ -3807,6 +3897,7 @@ function renderCustom(){
   });
   h+='<div class="dact"><button class="btn" data-cact="addprog">+ Add program</button></div>';
   h+='<h3>Coaches</h3><p class="note">Everyone on staff, separated by commas. These names fill the PTO, coverage, weekend notes and first-screen lists, even for coaches who do not lead a pod.</p><textarea data-ck="coachList" data-kind="zones" rows="3" style="width:100%" aria-label="Coach list">'+esc(coachListNames().join(', '))+'</textarea>';
+  h+='<h3>Admin staff</h3><p class="note">Admin staff who are not in a group, separated by commas. They appear in the News &amp; PTO lists (PTO, weekend notes and coverage) so everyone can see who is away, and they are never added to a schedule.</p><textarea data-ck="adminList" data-kind="zones" rows="2" style="width:100%" aria-label="Admin staff list">'+esc(adminListNames().join(', '))+'</textarea>';
   h+='<h3>Zones</h3><p class="note">Separate with commas. These fill the zone dropdown.</p><input type="text" data-ck="zones" data-kind="zones" value="'+esc(state.zones.join(', '))+'" aria-label="Zone list">';
   h+='<h3>Courses</h3><p class="note">These fill the course dropdown on On course events. Separate with commas.</p><label class="note">9-hole courses<input type="text" data-ck="courses9" data-kind="zones" value="'+esc((state.courses9||[]).join(', '))+'" aria-label="9-hole courses"></label><label class="note">18-hole courses<input type="text" data-ck="courses18" data-kind="zones" value="'+esc((state.courses18||[]).join(', '))+'" aria-label="18-hole courses"></label>';
   h+='<h3>Event types</h3><p class="note">Each type has its own color. Tick Zones to show the zone dropdown, and Bus trip to feed the Transportation table.</p>';
@@ -4059,7 +4150,8 @@ document.addEventListener('click',function(e){
   if(a==='addwitb'){if(mode==='edit')openBT(null,'',+b.dataset.day,{start:+b.dataset.t,coach:'Mike',session:'WIB',len:30});return}
   if(a==='addsess'){customAction('addsess');return}
   if(a==='edit'){
-    if(e.target.closest('.cact')||locked())return;
+    if(e.target.closest('.cact'))return;
+    if(locked()){if(mode==='coach')showShare(b);return}
     var f=findCard(b.dataset.id);
     if(f)openEditor({kind:'card',id:f.card.id},f.card);
     return;
@@ -4243,7 +4335,7 @@ function printPage(s,filter,part){
   function sec(sub,body){
     return '<section class="pp"><div class="pph"><img src="img/img-logo-white.png" alt=""><div><b>Golf - Weekly Schedule</b><span>'+esc(s.title||s.name)+(sub?' · '+esc(sub):'')+(filter?' · '+esc(filter):'')+'</span></div></div><div class="ppg'+(seas?' seasonal':'')+'">'+clean(body)+'</div></section>';
   }
-  var sched=$('#grid').innerHTML+'<div class="ppt">'+$('#trips').innerHTML+'</div>';
+  var sched=$('#grid').innerHTML+'<div class="ppt ppc">'+$('#trips').innerHTML+'</div>';
   if(!seas)return sec('',sched+(isCamp(s)?$('#campwrap').innerHTML:''));
   /* a camp week prints as separate pages: the schedule, the campers, then the Breakthroughs */
   var out='';
@@ -4252,8 +4344,11 @@ function printPage(s,filter,part){
   if((!part||part==='bt')&&(part==='bt'||(s.bt||[]).length))out+=sec('Breakthroughs','<div class="btp">'+btBoardHtml(s,true)+'</div>');
   return out;
 }
+/* while printing, the transportation section lists the whole week (and AM + PM together), even on a phone */
+var inPrint=false;
 function printNow(scope,withNews){
   var saved={a:state.active,m:mode,f:coachFilter,u:unlocked,fd:fullDay},wk=weekOf(cur()),sess=weekSessions(wk),pages=[];
+  inPrint=true;
   /* a coach prints their whole day as one page; printing everyone's schedules goes tab by tab */
   var oneDay=fdCan()&&((scope==='tab'&&!isCamp(cur()))||scope==='mine');
   fdOff=!oneDay;
@@ -4278,10 +4373,30 @@ function printNow(scope,withNews){
       pages.push('<section class="pp"><div class="pph"><img src="img/img-logo-white.png" alt=""><div><b>Golf - Weekly Schedule</b><span>'+esc(weekLabel(wk))+'</span></div></div><div class="ppg npage">'+nt.innerHTML+'</div></section>');
     }
   }finally{
+    inPrint=false;
     fdOff=false;state.active=saved.a;mode=saved.m;coachFilter=saved.f;unlocked=saved.u;fullDay=saved.fd;
     render();
   }
   runPrint(pages);
+}
+/* a printed schedule page (the day grid and its transportation trips) is shrunk just enough to fit on one landscape page.
+   The schedule stays as large as it can be (never smaller than 50%); the trips are already printed in a compact form. */
+function fitPrint(){
+  var root=$('#printroot');if(!root)return;
+  var AV=720,W=985;/* usable page height and width in px, for Letter or A4 landscape with 8mm margins */
+  root.classList.add('measuring');
+  try{
+    root.querySelectorAll('.pp').forEach(function(pp){
+      var g=pp.querySelector('.ppg'),h=pp.querySelector('.pph');
+      if(!g||g.classList.contains('seasonal')||!g.querySelector('.gridin'))return;
+      var hh=h?h.offsetHeight:46,best=0.5;
+      for(var z=0.8;z>=0.5;z=Math.round((z-0.02)*100)/100){
+        g.style.zoom='1';g.style.width=(W/z)+'px';
+        if(hh+g.offsetHeight*z<=AV){best=z;break}
+      }
+      g.style.width='';g.style.zoom=String(best);
+    });
+  }finally{root.classList.remove('measuring')}
 }
 function runPrint(pages){
   if(!pages.length){toast('Nothing to print for that choice.');return}
@@ -4289,6 +4404,7 @@ function runPrint(pages){
   var framed=false;try{framed=window.self!==window.top||/\bCode\/|Electron/i.test(navigator.userAgent)}catch(e){framed=true}
   if(framed){toast('Printing does not work in this preview. Open index.html in Microsoft Edge (right-click the file, Open with, Edge) and print from there.',false,true);return}
   $('#printroot').innerHTML=pages.join('');
+  try{fitPrint()}catch(err){}
   document.body.classList.add('printing');
   var done=function(){document.body.classList.remove('printing');$('#printroot').innerHTML='';window.removeEventListener('afterprint',done)};
   window.addEventListener('afterprint',done);
@@ -4421,7 +4537,15 @@ function renderRange(){
   var el=$('#rangeview');el.classList.toggle('on',rangeOpen);
   if(!rangeOpen)return;
   var wks=rangeWeeks();
-  if(!wks.length&&isMobile()&&rangeTab==='H'){/* hours do not depend on a published schedule */}
+  if(!wks.length&&rangeTab==='H'){
+    /* the hours do not depend on a published schedule: range staff can see them even before any week is published */
+    $('#rvweeks').innerHTML='';$('#rvsess').innerHTML='';$('#rvdays').innerHTML='';
+    $('#rvweeks').style.display='none';$('#rvsess').style.display='none';$('#rvdays').style.display='none';
+    $('#rvlay').style.display='none';
+    $('#rvtabS').setAttribute('aria-selected',false);$('#rvtabH').setAttribute('aria-selected',true);
+    $('#rvbS').setAttribute('aria-pressed',false);$('#rvbH').setAttribute('aria-pressed',true);
+    $('#rvbody').innerHTML=isMobile()?rangeHoursMobile():rangeHoursAll(unlocked);return;
+  }
   else if(!wks.length){
     $('#rvweeks').innerHTML='';$('#rvsess').innerHTML='';$('#rvdays').innerHTML='';
     $('#rvbody').innerHTML='<p class="rv-empty">No schedule has been published yet. Check back soon.</p>';return;
@@ -4499,16 +4623,23 @@ function hcClass(c){
   if(!k&&/^\s*off\s*$/i.test(c.t))k='b';
   return k?'hk-'+k:'';
 }
+/* which column of this week is today (0 = Monday), or -1 when today is not in this week */
+function hoursTodayIdx(wk){
+  var w0=weekStart(wk);if(!w0)return -1;
+  var n=new Date();n.setHours(0,0,0,0);
+  var i=Math.round((n.getTime()-new Date(w0.getFullYear(),w0.getMonth(),w0.getDate()).getTime())/864e5);
+  return (i>=0&&i<7)?i:-1;
+}
 function rangeHoursHtml(wk,ed){
-  var d=hoursData(wk,false),rows=d?d.rows:[],days=['M','T','W','T','F','S','S'];
+  var d=hoursData(wk,false),rows=d?d.rows:[],days=['M','T','W','T','F','S','S'],ti=hoursTodayIdx(wk);
   var h='<div class="hrs" data-wk="'+esc(wk)+'">';
   h+='<div class="hrs-wk">Week of '+esc(rangeDateLabel(wk,0))+'</div><div class="teescroll"><table class="hrt"><thead><tr><th></th>'+
-    days.map(function(x,i){return '<th>'+x+'<small>'+esc(rangeDateLabel(wk,i))+'</small></th>'}).join('')+'<th>TOTAL</th>'+(ed?'<th></th>':'')+'</tr></thead><tbody>';
+    days.map(function(x,i){return '<th'+(i===ti?' class="today"':'')+'>'+x+'<small>'+esc(rangeDateLabel(wk,i))+'</small>'+(i===ti?'<em class="tdy">Today</em>':'')+'</th>'}).join('')+'<th>TOTAL</th>'+(ed?'<th></th>':'')+'</tr></thead><tbody>';
   if(!rows.length)h+='<tr><td colspan="'+(ed?10:9)+'" class="hrs-none">'+(ed?'No hours yet for this week. Use Paste from Excel or + Add person.':'The hourly schedule for this week has not been added yet.')+'</td></tr>';
   rows.forEach(function(r,ri){
     h+='<tr><th class="hn">'+(ed?'<input class="hin" data-hn="'+ri+'" value="'+esc(r.name)+'" aria-label="Name" placeholder="Name">':esc(r.name))+'</th>';
     r.cells.forEach(function(c,ci){
-      h+='<td class="hc '+hcClass(c)+'" data-r="'+ri+'" data-c="'+ci+'">'+(ed?
+      h+='<td class="hc '+hcClass(c)+(ci===ti?' today':'')+'" data-r="'+ri+'" data-c="'+ci+'">'+(ed?
         '<span class="hgrip" draggable="true" data-r="'+ri+'" data-c="'+ci+'" title="Drag to move these hours">⠿</span><input class="hin" data-hr="'+ri+'" data-hcc="'+ci+'" value="'+esc(c.t)+'" aria-label="Hours"><button class="hdot" data-rh="color" data-r="'+ri+'" data-c="'+ci+'" title="Change color" aria-label="Change color"></button>'
         :esc(c.t))+'</td>';
     });
@@ -4571,7 +4702,8 @@ function weekForMD(m,d){
 function hoursPastePlan(text){
   var blocks=parseHoursPaste(text),plan=[],lost=[];
   blocks.forEach(function(bk){
-    var wk=(bk.m==null)?(hoursWeeks()[0]||rangeWk):mdLabel(bk.m,bk.d);
+    /* the hours keep their own weeks: a week that is in the planner uses its label, and a future week that has no schedule yet is kept too, so range staff can plan ahead */
+    var wk=(bk.m==null)?(hoursWeeks()[0]||rangeWk):(weekForMD(bk.m,bk.d)||mdLabel(bk.m,bk.d));
     if(wk)plan.push({wk:wk,rows:bk.rows});else lost.push(bk.m+'/'+bk.d);
   });
   return {plan:plan,lost:lost};
@@ -4600,7 +4732,7 @@ $('#rvbody').addEventListener('input',function(e){
   else if(t.dataset.htot){d.rows[+t.dataset.hr].total=t.value}
   else if(t.dataset.hcc!==undefined){
     var c=d.rows[+t.dataset.hr].cells[+t.dataset.hcc];c.t=t.value;
-    var td=t.closest('td');if(td)td.className='hc '+hcClass(c);
+    var td=t.closest('td');if(td)td.className='hc '+hcClass(c)+(td.classList.contains('today')?' today':'');
   }
   touch();save();
 });
@@ -4836,6 +4968,8 @@ function lockOut(msg){
 function postLoad(){
   /* the library gets a "Play 36 holes" chip (7:00am to 5:30pm when dropped at 7:00am) */
   if(!state.templates.some(function(t){return t.holes===36}))state.templates.push({cat:'course',title:'Play 36 holes',details:'',dur:630,zones:[],teeOff:30,holes:36});
+  /* a "Trip (no tee time)" chip for outings that are not golf: bus trip and tee page, no tee time needed */
+  if(!state.templates.some(function(t){return t.noTee}))state.templates.push({cat:'course',title:'Trip (no tee time)',details:'',dur:120,zones:[],teeOff:null,holes:0,noTee:true});
   /* Cross sport events get the zone picker (turned on once; you can switch it off in Customize) */
   if(!state.crossZones){
     state.crossZones=true;

@@ -6,6 +6,7 @@ var CFG={
   key:'sb_publishable_53E9xFSAwZtVkmoyldXY_A_SCAX6MVq'   /* public (publishable) key: safe in page code. Never put a secret/service key here. */
 };
 /* state keys that live in a week row, in the settings row, or in the staff-only row; anything else not listed is local-only */
+var HRS='hrs:';
 var WEEK_KEYS=['sessions','news','coverage','trav','rangeHours','published','publishedRange'];
 var PRIVATE_KEYS=['analyticsPin','tee','extraTrips','transMode'];   /* staff-only: coaches never download these */
 var LOCAL_KEYS=['active','updatedAt','fromApp'];
@@ -70,8 +71,14 @@ function hash(str){var h=5381;for(var i=0;i<str.length;i++)h=((h<<5)+h+str.charC
 function compose(rows,settingsRow,privateRow,base,campers){
   var st=Object.assign(clone(base),clone((settingsRow&&settingsRow.data)||{}));
   st.sessions=[];st.news=[];st.coverage=[];st.trav=[];st.rangeHours={};st.published={};st.publishedRange={};
-  var latest=0;
+  var latest=0,hrs={};
   (rows||[]).forEach(function(r){
+    /* range staff hours live in their own row per week ("hrs:11/30/26"), so they are saved and shown even when that week's schedule does not exist yet */
+    if(String(r.week_key).indexOf(HRS)===0){
+      if(r.range_hours)hrs[String(r.week_key).slice(HRS.length)]=r.range_hours;
+      var t0=Date.parse(r.updated_at);if(t0>latest)latest=t0;
+      return;
+    }
     st.sessions=st.sessions.concat(clone(r.sessions||[]));
     st.news=st.news.concat(r.news||[]);
     st.coverage=st.coverage.concat(r.coverage||[]);
@@ -81,6 +88,7 @@ function compose(rows,settingsRow,privateRow,base,campers){
     if(r.published_range)st.publishedRange[r.week_key]=true;
     var t=Date.parse(r.updated_at);if(t>latest)latest=t;
   });
+  Object.keys(hrs).forEach(function(k){st.rangeHours[k]=hrs[k]});/* the hours row wins over hours an older save kept inside the week */
   var pd=(privateRow&&privateRow.data)||{};
   PRIVATE_KEYS.forEach(function(k){if(pd[k]!==undefined)st[k]=pd[k]});
   mergeCampers(st,campers);
@@ -101,7 +109,11 @@ function decompose(st){
   (st.news||[]).forEach(function(n){w(n.week||'No week label').news.push(n)});
   (st.coverage||[]).forEach(function(n){w(n.week||'No week label').coverage.push(n)});
   (st.trav||[]).forEach(function(n){w(n.week||'No week label').trav.push(n)});
-  Object.keys(st.rangeHours||{}).forEach(function(k){if(weeks[k])weeks[k].range_hours=st.rangeHours[k]});
+  /* each week's hours get a row of their own, visible to range staff right away, whether or not that week's schedule exists or is published */
+  Object.keys(st.rangeHours||{}).forEach(function(k){
+    var h=st.rangeHours[k];if(!h||!(h.rows&&h.rows.length))return;
+    weeks[HRS+k]={week_key:HRS+k,sessions:[],news:[],coverage:[],trav:[],range_hours:h,published:false,published_range:true};
+  });
   Object.keys(st.published||{}).forEach(function(k){if(st.published[k]&&weeks[k])weeks[k].published=true});
   Object.keys(st.publishedRange||{}).forEach(function(k){if(st.publishedRange[k]&&weeks[k])weeks[k].published_range=true});
   var settings={},priv={},skip=WEEK_KEYS.concat(PRIVATE_KEYS,LOCAL_KEYS);
@@ -119,7 +131,12 @@ function remember(rows,settingsRow,privateRow,st){
   (rows||[]).forEach(function(r){versions[r.week_key]=r.version});
   var d=decompose(st);
   /* a week saved before the camper lock still carries every camper detail in its public row: leave it "unsent" so the next save rewrites it clean */
-  var old={};(rows||[]).forEach(function(r){if(hasPrivateFields(r.sessions)){old[r.week_key]=true;legacy=true}});
+  var old={};
+  (rows||[]).forEach(function(r){
+    if(hasPrivateFields(r.sessions)){old[r.week_key]=true;legacy=true}
+    /* hours an older save kept inside the week's own row: leave that row "unsent" so the next save moves them to the hours row */
+    else if(r.range_hours&&String(r.week_key).indexOf(HRS)!==0)old[r.week_key]=true;
+  });
   Object.keys(d.weeks).forEach(function(k){
     if(versions[k]===undefined||old[k])return;
     sentWeeks[k]=JSON.stringify(d.weeks[k]);
@@ -170,7 +187,7 @@ window.SYNC={
       if(sentWeeks[k]===js)return;
       var w=d.weeks[k],exp=versions[k]!==undefined?versions[k]:0;
       jobs.push(function(){
-        return rpc('staff_save_week',{p_pin:pin,p_week_key:k,p_week_start:weekStartIso(k),p_sessions:w.sessions,p_news:w.news,p_coverage:w.coverage,p_trav:w.trav,p_range_hours:w.range_hours,p_published:w.published,p_published_range:w.published_range,p_expected_version:exp}).then(function(v){versions[k]=v;sentWeeks[k]=js});
+        return rpc('staff_save_week',{p_pin:pin,p_week_key:k,p_week_start:weekStartIso(String(k).replace(/^hrs:/,'')),p_sessions:w.sessions,p_news:w.news,p_coverage:w.coverage,p_trav:w.trav,p_range_hours:w.range_hours,p_published:w.published,p_published_range:w.published_range,p_expected_version:exp}).then(function(v){versions[k]=v;sentWeeks[k]=js});
       });
     });
     /* a week removed in the app is removed from the database; never when nothing is left at all (that would be a bug, not a delete) */
