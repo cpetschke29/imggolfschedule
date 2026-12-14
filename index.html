@@ -173,6 +173,7 @@
     <label id="ncoachrow">Who is out<select id="ncoach"></select></label>
     <div id="ndaysrow"><small style="font-weight:500;font-size:13px">Days out <span style="color:var(--muted);font-weight:400">(none selected means all week, full days)</span></small><div class="zpanel" id="ndays" style="padding-left:0"></div><div id="nhalf" class="nhalf"></div></div>
     <label>Note <small id="nhint"></small><textarea id="ntext" rows="3"></textarea></label>
+    <div id="ncolrow"><small style="font-weight:500;font-size:13px">Color</small><div id="ncolors" class="ncolors" role="radiogroup" aria-label="Note color"></div></div>
     <div class="dact"><button class="btn primary" id="nsave">Save</button><button class="btn danger" id="ndel">Delete</button><span class="sp"></span><button class="btn" id="ncancel">Cancel</button></div>
   </div>
 </dialog>
@@ -326,8 +327,8 @@
 
 <dialog id="cwdlg">
   <div class="dbody">
-    <h2>Paste the camp list</h2>
-    <p class="note">In Excel, select everything from the first coach's name down (no header row), copy, click the box below and paste. Colors, (L) leads and red names come along. This replaces every pod and camper for this week.</p>
+    <h2 id="cwtitle">Paste the camp list</h2>
+    <p class="note" id="cwnote">In Excel, select everything from the first coach's name down (no header row), copy, click the box below and paste. Colors, (L) leads and red names come along. This replaces every pod and camper for this week.</p>
     <div id="cwbox" contenteditable="true" spellcheck="false" role="textbox" aria-label="Paste the camp list here" data-ph="Click here, then paste"></div>
     <div id="cwinfo" role="status"></div>
     <div class="dact"><button class="btn primary" id="cwgo" disabled>Replace pods and campers</button><span class="sp"></span><button class="btn" id="cwcancel">Cancel</button></div>

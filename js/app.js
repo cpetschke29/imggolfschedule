@@ -271,6 +271,27 @@ function markToday(s){
   nowLines();
 }
 var viewWin=null;
+/* The window the grid is drawing right now (drag and double-click need it to turn a mouse position into a time). */
+function gridWin(){return viewWin||cur()}
+/* An event can sit outside the tab's program hours (a 12:15 to 1:00 reminder in the AM tab, or one after the PM tab ends).
+   So the grid stretches, for display only, to the hour around such an event. The tab's real start and end are not changed.
+   A bus trip that merely runs past the end still continues into the next tab as before; only trips that START outside stretch it. */
+function widenView(s){
+  if(!s||!s.pods)return s;
+  var lo=s.tStart,hi=s.tEnd;
+  s.pods.forEach(function(p){(p.cells||[]).forEach(function(cell){(cell.cards||[]).forEach(function(c){
+    if(c.start==null||c.end==null)return;
+    var startsOut=c.start<s.tStart||c.start>=s.tEnd,trip=!!catOf(c.cat).trip;
+    if(trip&&!startsOut)return;
+    if(!startsOut&&c.end<=s.tEnd)return;
+    lo=Math.min(lo,c.start);hi=Math.max(hi,c.end);
+  })})});
+  if(lo===s.tStart&&hi===s.tEnd)return s;
+  var w=Object.assign({},s);
+  w.tStart=Math.max(EV_EARLIEST,Math.floor(lo/60)*60);w.tEnd=Math.min(EV_LATEST,Math.ceil(hi/60)*60);
+  w._real=s._real||s;
+  return w;
+}
 function nowLines(){
   var s=viewWin||cur(),n=new Date(),m=n.getHours()*60+n.getMinutes();
   document.querySelectorAll('.nowline').forEach(function(l){
@@ -754,12 +775,13 @@ function layout(cards){
 function ghostsFor(s,p,j){
   var out=[],pn=String(p.name||'').trim().toLowerCase();
   if(isCamp(s))return out;
+  var sr=s._real||s;   /* a stretched view of a tab (see widenView) still follows the tab's real hours here */
   weekSessions(weekOf(s)).forEach(function(s2){
-    if(s2===s||isCamp(s2)||s2.tEnd>s.tStart)return;
+    if(s2===sr||isCamp(s2)||s2.tEnd>sr.tStart)return;
     var p2=s2.pods.filter(function(x){return String(x.name||'').trim().toLowerCase()===pn})[0],cell=p2&&p2.cells[j];
     if(!cell)return;
     cell.cards.forEach(function(c){
-      if(c.end<=s.tStart)return;
+      if(c.end<=sr.tStart)return;
       out.push({id:'g'+c.id,cat:c.cat,title:c.title,details:'',zones:[],start:Math.max(c.start,s.tStart),end:Math.min(c.end,s.tEnd),rs:c.start,re:c.end,tee:c.tee,teeLabel:c.teeLabel,ghost:true,from:s2.name,src:c.id});
     });
   });
@@ -791,7 +813,7 @@ function cardHtml(x,sess,conf,ro,j){
     (ro?'':'<div class="cact"><button class="x" data-act="delghost" data-src="'+c.src+'" title="Delete this event (it also removes the '+esc(c.from)+' part)" aria-label="Delete event">×</button></div>')+'</div>';
   var tb=(c._tagBadges||[]).map(function(n){return '<span class="ctag" style="--chip:'+tagColor(n)+'">'+esc(n)+'</span>'}).join('');
   /* phone: a short box that shares the row with another one (AR - BOYS beside Nutrition - GIRLS) puts its name on top and its time right under it; a tight tile gets slightly smaller text so the zones are not cut off */
-  return '<div class="card'+(hp<42&&!split?' short':'')+(hp<42&&!split&&hp>=30?(x.lanes>1?' stk':' stk1'):'')+(hp>=42&&hp<64&&!split?' tight':'')+(tb?' hastags':'')+(cf?' warn':'')+(c.end>sess.tEnd?' longev':'')+(split?' segev':'')+((!split&&!(c.zones&&c.zones.length))?' nozone':'')+'" data-id="'+c.id+'" data-act="edit" title="'+esc(tip)+'" style="--c:'+(c.color||cat.color)+';top:'+top+'px;height:'+hp+'px;left:calc('+(x.lane/x.lanes*100)+'% + 2px);width:calc('+(100/x.lanes)+'% - 4px)">'+
+  return '<div class="card'+(hp<42&&!split?' short':'')+(hp<42&&!split&&hp>=30?(x.lanes>1?' stk':' stk1'):'')+(hp>=42&&hp<64&&!split?' tight':'')+(tb?' hastags':'')+(cf?' warn':'')+(c.end>sess.tEnd?' longev':'')+(split?' segev':'')+((!split&&!(c.zones&&c.zones.length))?' nozone':'')+'" data-id="'+c.id+'" data-cat="'+esc(c.cat||'')+'" data-act="edit" title="'+esc(tip)+'" style="--c:'+(c.color||cat.color)+';top:'+top+'px;height:'+hp+'px;left:calc('+(x.lane/x.lanes*100)+'% + 2px);width:calc('+(100/x.lanes)+'% - 4px)">'+
     '<div class="ct">'+esc(c.title)+'</div>'+(c._grp?'<div class="cgrp">'+esc(c._grp)+(c._gprog?'<i class="gprog"> · '+esc(c._gprog)+'</i>':'')+'</div>':'')+(cm?'<div class="cm">'+cm+'</div>':'')+(det?'<div class="cd">'+det+'</div>':'')+
     (jt?'<div class="cjoin">'+esc(jt)+'</div><span class="joinbadge" title="'+esc(jt)+'" aria-label="'+esc(jt)+'"></span>':'')+
     (cf?'<span class="wbadge" aria-label="Zone overlap">\u26A0</span>':'')+
@@ -904,8 +926,9 @@ function chipStyle(v){return '--chip:'+chipColor(v)+';--len:'+Math.max(5,(v||'')
 /* Edit view layout: "coach" = a row per coach with the days across, "day" = a section per day with the coaches side by side */
 var layoutMode='coach';try{layoutMode=localStorage.getItem('wp-layout')==='day'?'day':'coach'}catch(e){}
 function renderGridByDay(){
-  viewWin=null;
-  var s=cur(),H=(s.tEnd-s.tStart)/60*PPH,off=((60-s.tStart%60)%60)/60*PPH,conf=confMap(s),wx=wxMap(s),np=s.pods.length;
+  var s=widenView(cur());
+  viewWin=s;
+  var H=(s.tEnd-s.tStart)/60*PPH,off=((60-s.tStart%60)%60)/60*PPH,conf=confMap(s),wx=wxMap(s),np=s.pods.length;
   var axl='';
   for(var t=Math.ceil(s.tStart/60)*60;t<=s.tEnd;t+=60)axl+='<span style="top:'+((t-s.tStart)/60*PPH)+'px">'+hourLabel(t/60)+'</span>';
   var h='<div class="bydays">';
@@ -940,7 +963,8 @@ function renderGridByDay(){
 }
 /* ---- phone: one day at a time, swipe or tap the day strip ---- */
 var MQ=window.matchMedia?window.matchMedia('(max-width:700px),(hover:none) and (pointer:coarse)'):{matches:false};
-function isMobile(){return !!MQ.matches}
+/* while printing, a phone builds the same full-week page a computer does (not the one-day phone strip, which printed as a small box) */
+function isMobile(){return !inPrint&&!!MQ.matches}
 if(MQ.addEventListener)MQ.addEventListener('change',function(){render()});else if(MQ.addListener)MQ.addListener(function(){render()});
 window.addEventListener('orientationchange',function(){setTimeout(function(){if(isMobile())render()},300)});
 var mDay=null,mDayWk=null;
@@ -1002,7 +1026,7 @@ function renderDayBar(){
 }
 function renderGrid(){
   if(mode==='edit'&&layoutMode==='day'&&!isMobile()){renderGridByDay();return}
-  var fd=fdOn(),s=fd?fullDaySession(weekOf(cur())):cur(),nd=s.days.length,ro=mode==='coach';
+  var fd=fdOn(),s=widenView(fd?fullDaySession(weekOf(cur())):cur()),nd=s.days.length,ro=mode==='coach';
   var mob=isMobile(),md=mob?mobDay(s):-1;
   if(mob&&ro&&!mFull)s=mobTrim(s,md,fd);
   PPH=mob?mobPPH(s):44;
@@ -1157,10 +1181,12 @@ function removeCamp(){
     },'Camp removed from this week.');
   },'Remove Camp');
 }
+/* campers marked withdrawn (c.out) stay on the list, struck through, but are left out of Breakthrough choices */
 function campStudents(s){
-  var o=[];s.pods.forEach(function(p){(p.campers||[]).forEach(function(c){var n=String(c.name||'').trim();if(n&&o.indexOf(n)<0)o.push(n)})});
+  var o=[];s.pods.forEach(function(p){(p.campers||[]).forEach(function(c){var n=String(c.name||'').trim();if(n&&!c.out&&o.indexOf(n)<0)o.push(n)})});
   return o;
 }
+function hasCamperNamed(s,n){return s.pods.some(function(p){return (p.campers||[]).some(function(c){return String(c.name||'').trim()===n})})}
 function studentOptions(s,sel){
   var list=campStudents(s);if(sel&&list.indexOf(sel)<0)list=[sel].concat(list);
   return '<option value="">Choose camper…</option>'+list.map(function(n){return '<option'+(n===sel?' selected':'')+'>'+esc(n)+'</option>'}).join('');
@@ -1183,6 +1209,13 @@ function campCols(ro,split){
   var tot=ws.reduce(function(a,b){return a+b},0);
   return {tot:tot,html:'<colgroup>'+ws.map(function(w){return '<col style="width:'+(w/tot*100).toFixed(2)+'%">'}).join('')+'</colgroup>'};
 }
+/* "Game Changer: Mental & Vision" -> "Mental & Vision": the package is already shown, so only the add-on goes underneath */
+function pkgAddOn(c){
+  var f=String(c&&c.pkgFull||'').trim(),p=String(c&&c.pkg||'').trim();
+  if(!f||f===p)return '';
+  var m=/^(?:game\s*changer|total\s*athlete)\s*:\s*(.+)$/i.exec(f);
+  return m?m[1]:f;
+}
 function campTable(p,i,ks,ro,split,cs){
   var span=CAMP_COLS.length+(ro?0:1)+(split&&!ro?1:0);
   var cc=campCols(ro,split);
@@ -1194,27 +1227,66 @@ function campTable(p,i,ks,ro,split,cs){
       var v=c[f[0]]||'',path='pods.'+i+'.campers.'+k+'.'+f[0];
       /* locked: only the name and package are real; the rest is a blurred placeholder, never the actual data */
       if(ro&&!canSeeCampers()&&f[0]!=='name'&&f[0]!=='pkg')return '<td><span class="cblur" aria-hidden="true">••••••</span></td>';
-      if(ro)return '<td'+(f[0]==='name'&&c.vip?' class="vip"':'')+'>'+esc(f[0]==='pkg'&&c.pkgFull?c.pkgFull:v)+'</td>';
-      if(f[0]==='pkg')return '<td><select class="campin" data-cp="'+path+'" aria-label="Package/Product">'+['','Core','Total Athlete','Game Changer','Breakthrough'].concat(v&&PKGS.indexOf(v)<0?[v]:[]).map(function(o){return '<option'+(o===v?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'+(c.pkgFull&&c.pkgFull!==v?'<small class="pkgfull">'+esc(c.pkgFull)+'</small>':'')+'</td>';
-      if(f[0]==='name')return '<td class="campnamecell"><span class="cgrip" draggable="true" data-ci="'+i+'" data-ck="'+k+'" title="Drag to another group or coach" aria-label="Drag to move this camper">⠿</span><button class="vipbtn'+(c.vip?' on':'')+'" data-act="vip" data-i="'+i+'" data-k="'+k+'" title="VIP: shows this name in red for everyone" aria-label="Mark as VIP">★</button><input class="campin campname'+(c.vip?' vip':'')+'" data-cp="'+path+'" value="'+esc(v)+'" aria-label="Name"></td>';
+      if(ro)return '<td'+(f[0]==='name'&&(c.vip||c.out)?' class="'+(c.vip?'vip':'')+(c.out?' wd':'')+'"':'')+(f[0]==='name'&&c.out?' title="No longer attending"':'')+'>'+esc(v)+(f[0]==='pkg'&&pkgAddOn(c)?'<small class="pkgfull">'+esc(pkgAddOn(c))+'</small>':'')+(f[0]==='name'&&c.out?' <small class="wdtag">withdrawn</small>':'')+'</td>';
+      if(f[0]==='pkg')return '<td><select class="campin" data-cp="'+path+'" aria-label="Package/Product">'+['','Core','Total Athlete','Game Changer','Breakthrough'].concat(v&&PKGS.indexOf(v)<0?[v]:[]).map(function(o){return '<option'+(o===v?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'+(pkgAddOn(c)?'<small class="pkgfull">'+esc(pkgAddOn(c))+'</small>':'')+'</td>';
+      if(f[0]==='name')return '<td class="campnamecell"><span class="cgrip" draggable="true" data-ci="'+i+'" data-ck="'+k+'" title="Drag to another group or coach" aria-label="Drag to move this camper">⠿</span><button class="vipbtn'+(c.vip?' on':'')+'" data-act="vip" data-i="'+i+'" data-k="'+k+'" title="VIP: shows this name in red for everyone" aria-label="Mark as VIP">★</button><button class="wdbtn'+(c.out?' on':'')+'" data-act="wdcamper" data-i="'+i+'" data-k="'+k+'" title="'+(c.out?'Withdrawn: click to bring this camper back':'Withdrawn: strikes the name through for coaches and frees their Breakthrough times')+'" aria-label="Mark as withdrawn" aria-pressed="'+(c.out?'true':'false')+'">⊘</button><button class="wdel" data-act="delcamper" data-i="'+i+'" data-k="'+k+'" title="Delete this camper" aria-label="Delete camper">🗑</button><input class="campin campname'+(c.vip?' vip':'')+(c.out?' wd':'')+'" data-cp="'+path+'" value="'+esc(v)+'" aria-label="Name"></td>';
       if(f[0]==='mf')return '<td><select class="campin" data-cp="'+path+'" aria-label="M/F">'+['','M','F'].map(function(o){return '<option'+(o===v?' selected':'')+'>'+o+'</option>'}).join('')+'</select></td>';
       return '<td><input class="campin'+(f[0]==='name'?' campname':'')+'" data-cp="'+path+'" value="'+esc(v)+'" aria-label="'+f[1]+'"></td>';
     }).join('')+
     (split&&!ro?'<td><select class="campin" data-cp="pods.'+i+'.campers.'+k+'.coach" aria-label="Coach"><option value="">Unassigned</option>'+
       cs.concat(c.coach&&!cs.some(function(n){return normName(n)===normName(c.coach)})?[c.coach]:[]).map(function(n){return '<option'+(normName(n)===normName(c.coach)?' selected':'')+'>'+esc(n)+'</option>'}).join('')+'</select></td>':'')+
-    (ro?'':'<td><button class="x" data-act="delcamper" data-i="'+i+'" data-k="'+k+'" aria-label="Remove camper">×</button></td>')+'</tr>';
+    (ro?'':'<td><button class="x" data-act="delcamper" data-i="'+i+'" data-k="'+k+'" title="Delete this camper" aria-label="Remove camper">×</button></td>')+'</tr>';
   });
   return h+'</tbody></table></div>';
 }
 /* ---- paste campers from Excel ---- */
 var HDR_KEYS={'name':'name','camper':'name','student':'name','opportunity':'opp','opportunity#':'opp','opp#':'opp','mf':'mf','m/f':'mf','gender':'mf','age':'age','scoring':'scoring','score':'scoring','country':'country','customere-mail':'email','customeremail':'email','email':'email','e-mail':'email','package/product':'pkg','package':'pkg','product':'pkg','arrival':'arrival','departure':'departure','opp.owner':'owner','oppowner':'owner','owner':'owner'};
-function normPkg(v){
-  var t=String(v||'').toLowerCase();
-  if(/game\s*changer/.test(t))return 'Game Changer';
-  if(/breakthrough/.test(t))return 'Breakthrough';
-  if(/total\s*athlete/.test(t))return 'Total Athlete';
-  if(/^core\b/.test(t.trim()))return 'Core';
-  return String(v||'').trim();
+/* Reads a CRM product line such as "2026 Golf Camp Female 3 Day TA Holiday Bdg" and works out the package:
+   GC or "Game Changer" -> Game Changer, TA or "Total Athlete" -> Total Athlete, BT or "Breakthrough" -> Breakthrough,
+   and a camp product with none of those (just "... Holiday Bdg") is Core. Capital GC, TA and BT only count as whole words.
+   Game Changer and Total Athlete also get their add-on (Mental & Vision, Strength & Power, ESL, any "... Training") in .full, e.g. "Game Changer: Mental & Vision".
+   The add-on can sit in another comma-separated product in the same cell. Text that is not a CRM line keeps the old behavior. */
+function crmTitle(w){return w.replace(/\s*(?:\/|&|\band\b)\s*/gi,' & ').replace(/[A-Za-z]+/g,function(x){return x.charAt(0).toUpperCase()+x.slice(1).toLowerCase()})}
+function crmPkg(v){
+  var t=String(v==null?'':v).trim(),r={pkg:'',full:''};
+  if(!t)return r;
+  var gc=/\bGC\b/.test(t)||/game\s*changer/i.test(t),
+      ta=/\bTA\b/.test(t)||/total\s*athlete/i.test(t),
+      bt=/\bBT\b/.test(t)||/break\s*through/i.test(t);
+  r.pkg=gc?'Game Changer':ta?'Total Athlete':bt?'Breakthrough':'';
+  if(!r.pkg){
+    if(/golf\s*camp|\bbdg\b/i.test(t))r.pkg='Core';
+    else if(/^core\b/i.test(t))r.pkg='Core';
+    else r.pkg=t;
+    return r;
+  }
+  if(r.pkg==='Game Changer'||r.pkg==='Total Athlete'){
+    var found=[],seen={};
+    var add=function(ix,label){var k=label.toLowerCase();if(seen[k])return;seen[k]=1;found.push({ix:ix,label:label})};
+    var m,re;
+    re=/mental\s*(?:\/|&|\band\b)\s*vision/ig;while((m=re.exec(t)))add(m.index,'Mental & Vision');
+    re=/strength\s*(?:\/|&|\band\b)\s*power/ig;while((m=re.exec(t)))add(m.index,'Strength & Power');
+    re=/\bESL\b/g;while((m=re.exec(t)))add(m.index,'ESL');
+    /* any other "<something> Training" add-on */
+    re=/([A-Za-z]+(?:\s*(?:\/|&|\band\b)\s*[A-Za-z]+)?)\s+Training\b/ig;
+    while((m=re.exec(t))){
+      if(/\b(holiday|summer|camp|golf|day|bdg|male|female)\b/i.test(m[1]))continue;
+      add(m.index,crmTitle(m[1]));
+    }
+    found.sort(function(a,b){return a.ix-b.ix});
+    if(found.length)r.full=r.pkg+': '+found.map(function(f){return f.label}).join(' + ');
+  }
+  return r;
+}
+function normPkg(v){return crmPkg(v).pkg}
+/* "Golf (18 Hole Avg. Score Range: 75-80,-)" becomes "75-80". Text with no range in it is left as it was. */
+function cleanScoring(v){
+  var t=String(v==null?'':v).trim();
+  var u=t.replace(/\b\d{1,2}\s*-?\s*holes?\b/ig,' ');   /* "18 Hole" is not a score */
+  var m=/(\d{2,3})\s*(?:-|–|—|\bto\b)\s*(\d{2,3})/i.exec(u);
+  if(m)return m[1]+'-'+m[2];
+  m=/\d{2,3}/.exec(u);   /* a single score, e.g. "90" or "Range: 75,-" */
+  return m?m[0]:t;
 }
 function parsePaste(text,pod,forced){
   var cs=podCoachDisplay(pod),split=cs.length>1;
@@ -1234,7 +1306,14 @@ function parsePaste(text,pod,forced){
     cols.forEach(function(f,ix){if(f&&vals[ix]!==undefined&&c[f]===undefined)c[f]=vals[ix]});
     if(!String(c.name||'').trim()){skipped++;return}
     c.name=c.name.trim();
-    if(c.pkg){c.pkg=normPkg(c.pkg);if(PKGS.indexOf(c.pkg)<0&&unknownPkg.indexOf(c.pkg)<0)unknownPkg.push(c.pkg)}
+    if(c.scoring)c.scoring=cleanScoring(c.scoring);
+    if(c.pkg){
+      var cp=crmPkg(c.pkg);
+      c.pkg=cp.pkg;
+      /* Game Changer and Total Athlete carry their add-on ("Game Changer: Mental & Vision"). Core and Breakthrough have none. */
+      if(cp.full)c.pkgFull=cp.full;
+      if(PKGS.indexOf(c.pkg)<0&&unknownPkg.indexOf(c.pkg)<0)unknownPkg.push(c.pkg)
+    }
     if(c.mf){var m=String(c.mf).trim().charAt(0).toUpperCase();c.mf=(m==='M'||m==='F')?m:''}
     if(split&&coach)c.coach=coach;
     out.push(c);
@@ -1283,7 +1362,7 @@ function renderCamp(full){
   var ro=mode==='coach';
   s.bt=s.bt||[];
   var lockBar=(ro&&!canSeeCampers())?'<div class="camplock noprint"><span class="clk" aria-hidden="true">🔒</span><div class="cltx"><b>Camper details are locked</b><small>Names and packages are shown. Enter the 4-digit code to see the rest.</small></div><input id="campcode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="••••" aria-label="4-digit camper code"><button type="button" class="btn primary" data-unlock="camp">Unlock</button><span class="camperr" id="camperr" role="alert"></span></div>':'';
-  var h='<div class="sect"><h2 class="display">Campers</h2></div>'+lockBar+(ro?'':'<div class="campbar"><button class="btn primary" data-act="pastecw" title="Paste the whole camp list. Colors, leads and red names come along.">Paste camp list from Excel</button><span class="note">Replaces every pod and camper for this week. Schedule blocks stay with the pods that match by color.</span></div>')+'<div class="campsec">',shown=0;
+  var h='<div class="sect"><h2 class="display">Campers</h2></div>'+lockBar+(ro?'':'<div class="campbar"><button class="btn primary" data-act="pastecw" title="Paste the whole camp list. Colors, leads and red names come along.">Paste camp list from Excel</button><button class="btn" data-act="addcw" title="Paste rows from Excel and add only the campers who are not on this week’s list yet. Nothing is replaced.">Add campers from Excel</button><span class="note">Replaces every pod and camper for this week. Schedule blocks stay with the pods that match by color.</span></div>')+'<div class="campsec">',shown=0;
   s.pods.forEach(function(p,i){
     if(ro&&coachFilter&&!podVisibleFor(p))return;
     shown++;p.campers=p.campers||[];
@@ -1396,6 +1475,14 @@ function normName(n){return String(n||'').replace(/\(.*?\)/g,' ').replace(/\s+/g
 function podCoachNames(p){return String(p.name||'').replace(/\(.*?\)/g,' ').split(/\s*(?:&|,|\band\b)\s*/i).map(function(x){return x.trim().toLowerCase()}).filter(Boolean)}
 function isLunchCard(c){return /lunch/i.test(c.title||'')}
 function driveMin(){return state.driveMin==null?20:state.driveMin}
+/* APD specializations for Game Changer campers: one window for the whole camp week (default 7:00 to 8:00am).
+   A Breakthrough can't overlap it, and keeps BT_APD_BUF minutes clear on either side. Only Game Changer campers are affected. */
+var BT_APD_BUF=20;
+function apdWin(s){
+  var a=s&&s.apd&&s.apd.a!=null?+s.apd.a:420,b=s&&s.apd&&s.apd.b!=null?+s.apd.b:480;
+  if(isNaN(a)||isNaN(b)||b<=a){a=420;b=480}
+  return {a:a,b:b,from:a-BT_APD_BUF,to:b+BT_APD_BUF};
+}
 /* When is a coach tied up on this day? Lunch and S&C leave a coach free. Collins follows the Putting Specialist group. */
 function coachBusy(wk,j,coach){
   var key='c|'+wk+'|'+j+'|'+normName(coach);
@@ -1466,7 +1553,7 @@ function validateBT(s,bt,ex,pool){
   var pk=camperPkg(s,bt.student);
   if(!btEligiblePkg(pk))E.push(pk?bt.student+' has the '+pk+' package. Breakthroughs are only for Game Changer or Breakthrough.':'Set '+bt.student+'’s package first. Breakthroughs are only for Game Changer or Breakthrough.');
   if(a==null||isNaN(a)||b==null){E.push('Choose a start time.');return {E:E,W:W,paid:false}}
-  if(/game\s*changer/i.test(pk)&&a<540&&b>480)E.push(bt.student+' has the APD specialization from 7 to 8am, so 8:00 to 9:00am stays free for breakfast.');
+  if(/game\s*changer/i.test(pk)){var apd=apdWin(s);if(a<apd.to&&b>apd.from)E.push(bt.student+' has APD specializations '+fmtRange(apd.a,apd.b)+', and '+BT_APD_BUF+' minutes stay clear before and after ('+fmtRange(apd.from,apd.to)+').')}
   if(a<BT_EARLY)E.push('The earliest start is 8:00am.');
   if(b>BT_LATE)E.push('It has to end by 4:30pm.');else if(b>BT_PROGRAM_END)W.push('This runs past the 4:00pm end of program.');
   var others=(pool||s.bt||[]).filter(function(r){return r.id!==ex&&r.start!=null&&+r.day===j});
@@ -1543,7 +1630,7 @@ function validateBT(s,bt,ex,pool){
 }
 /* Campers who can have Breakthroughs (Game Changer or Breakthrough package). */
 function btCamperList(s){
-  var o=[];s.pods.forEach(function(p){(p.campers||[]).forEach(function(c){var n=String(c.name||'').trim();if(n&&btEligiblePkg(c.pkg)&&o.indexOf(n)<0)o.push(n)})});
+  var o=[];s.pods.forEach(function(p){(p.campers||[]).forEach(function(c){var n=String(c.name||'').trim();if(n&&!c.out&&btEligiblePkg(c.pkg)&&o.indexOf(n)<0)o.push(n)})});
   return o;
 }
 function btLabel(t){return t==='WIB'?'WITB':t}
@@ -1697,7 +1784,7 @@ function autoBuildBT(s,stu,coach){
         var sameT=0,otherT=0;
         pool.forEach(function(x){if(x.session==='WIB'||+x.day!==d||normName(x.coach)!==normName(coach))return;if(x.session===t)sameT++;else otherT++});
         score+=slotLoad*90+(coachDay-minC)*130-st/10*0.9+(sameT?-150:(otherT?200:0));
-        /* first week of Full Swing: Breakthrough-package campers get 8:00am (Game Changer campers can't start before 9:00),
+        /* first week of Full Swing: Breakthrough-package campers get 8:00am (Game Changer campers wait until after their APD window and buffer),
            and these stay off the last day of the week when there is room */
         if(t==='Full Swing'&&campWeekNo(s,stu)<=1){
           var pk0=camperPkg(s,stu);
@@ -1769,7 +1856,15 @@ document.addEventListener('change',function(e){
     return;
   }
   if(e.target.id==='btdrive'){state.driveMin=Math.max(0,+e.target.value||0);save();renderBTGrid();if(btView)renderBTPage(cur())}
+  if(e.target.id==='btapda'||e.target.id==='btapdb'){
+    var as=cur(),va=$('#btapda').value,vb=$('#btapdb').value;
+    if(!as||!va||!vb)return;
+    var xa=fromHHMM(va),xb=fromHHMM(vb);
+    if(xb<=xa){toast('The APD end time has to be after the start time.',false,true);renderBTPage(as);return}
+    setApd(as,xa,xb);
+  }
 });
+function setApd(s,a,b){mutate(function(){s.apd={a:a,b:b}},'APD specializations are now '+fmtRange(a,b)+' for Game Changer campers. Check any Breakthroughs marked ⚠.')}
 /* ---- Breakthroughs tab for Holiday and Summer camps: a board per day, coaches across and time slots down, plus WITB with Mike ---- */
 function camperRec(s,stu){
   for(var i=0;i<s.pods.length;i++){var c=(s.pods[i].campers||[]).filter(function(x){return String(x.name||'').trim()===stu})[0];if(c)return c}
@@ -1825,7 +1920,7 @@ function btBoardHtml(s,ro){
     if(f.length){coaches=f;onlyCoach=true}
     else if(/^mike\b/i.test(String(coachFilter).trim()))onlyMike=true;
   }
-  var h='',busyMemo={};
+  var h='',busyMemo={},apw=apdWin(s);
   function busyAt(j,n,t){
     var k=j+'|'+normName(n);
     if(!busyMemo[k])busyMemo[k]=coachBusy(wk,j,n);
@@ -1837,7 +1932,8 @@ function btBoardHtml(s,ro){
     h+='<section class="btday"><h3><span>'+esc(d.name)+(rangeDateLabel(wk,j)?', '+esc(rangeDateLabel(wk,j)):'')+'</span></h3><div class="btflex btcard">'+(onlyMike?'<div class="teescroll" hidden><table class="bbt"><thead><tr><th></th>':'<div class="teescroll"><table class="bbt" style="width:'+(78+coaches.length*130)+'px"><thead><tr><th></th>')+
       coaches.map(function(n){return '<th class="bbh"><span>'+esc(n)+'</span>'+(ro?'':'<button class="bdayoff" data-act="bday" data-day="'+j+'" data-coach="'+esc(n)+'" title="Mark '+esc(n)+' off all day, or clear it">off</button>')+'</th>'}).join('')+'</tr></thead><tbody>';
     slots.forEach(function(t){
-      h+='<tr><th class="bbtime">'+fmtT(t,true)+(ro?'':'<button class="x" data-act="bslotdel" data-t="'+t+'" title="Remove this time slot" aria-label="Remove this time slot">×</button>')+'</th>';
+      var inApd=!ro&&t<apw.to&&t+BT_LEN>apw.from;
+      h+='<tr><th class="bbtime'+(inApd?' apdrow':'')+'"'+(inApd?' title="Game Changer campers have APD specializations around now ('+esc(fmtRange(apw.a,apw.b))+', plus '+BT_APD_BUF+' minutes either side). Only you see this shading."':'')+'>'+fmtT(t,true)+(ro?'':'<button class="x" data-act="bslotdel" data-t="'+t+'" title="Remove this time slot" aria-label="Remove this time slot">×</button>')+'</th>';
       coaches.forEach(function(n){
         var key=normName(n);
         var bks=s.bt.filter(function(r){return r.session!=='WIB'&&r.start!=null&&+r.day===j&&normName(r.coach)===key&&slotFor(slots,r.start)===t});
@@ -1897,7 +1993,12 @@ function renderBTPage(s){
     '<div class="btbar"><span class="note">'+esc(s.season||'')+' camp, '+esc(weekLabel(weekOf(s)))+'</span><span class="sp"></span>'+
     (ro?'':'<button class="btn danger" data-act="btreset" title="Removes every Breakthrough and WITB session this week so you can build them again">Reset Breakthroughs</button><button class="btn primary" data-act="btall" title="Fills in Full Swing, Short Game, Putting and WITB for every camper who still needs them">Auto-build everyone</button>')+'</div>';
   if(!ro){
+    var ap=apdWin(s);
     h+='<div class="btbar"><label class="btdrive">Drive time after a course <input type="number" id="btdrive" min="0" max="90" step="5" value="'+driveMin()+'"> min</label>'+
+      '<span class="btapd" title="Game Changer campers can’t have a Breakthrough during this window, or within '+BT_APD_BUF+' minutes of it. This is only used while building; it is not shown on the posted schedule."><b>APD specializations</b> '+
+      '<input type="time" id="btapda" step="300" value="'+toHHMM(ap.a)+'" aria-label="APD specializations start"> to <input type="time" id="btapdb" step="300" value="'+toHHMM(ap.b)+'" aria-label="APD specializations end">'+
+      ' <button class="btn" data-act="btapd" data-a="420" data-b="480">7:00–8:00</button><button class="btn" data-act="btapd" data-a="690" data-b="765">11:30–12:45</button>'+
+      '<small class="note">Game Changer only · blocks '+esc(fmtRange(ap.from,ap.to))+'</small></span>'+
       '<span class="sp"></span>'+
       '<label class="btdrive">New time slot <input type="time" id="btslotin" step="300"></label><button class="btn" data-act="bslotadd">Add slot</button></div>'+
       '<div class="btbar btpick"><span class="note">Coaches doing Breakthroughs this week:</span>'+
@@ -2139,12 +2240,14 @@ function campFromCells(cells,fg){
   var c={id:uid(),name:niceName(vals[ni])};
   if(isRedText(cells[ni].fg))c.vip=true;
   var pi=-1,i;
-  for(i=ni+1;i<vals.length;i++)if(/^(core|total\s*athlete|game\s*changer|gamechanger|breakthrough)/i.test(vals[i])){pi=i;break}
+  /* the package cell is either a plain package name or a CRM product line ("2026 Golf Camp Male 3 Day BT Holiday Bdg") */
+  for(i=ni+1;i<vals.length;i++)if(/^(core|total\s*athlete|game\s*changer|gamechanger|breakthrough)/i.test(vals[i])||/golf\s*camp/i.test(vals[i])){pi=i;break}
   if(pi<0)pi=ni+7;
   for(i=0;i<CW_KEYS.length;i++){var v=vals[ni+1+i];if(ni+1+i<pi&&v)c[CW_KEYS[i]]=v}
+  if(c.scoring)c.scoring=cleanScoring(c.scoring);
   if(c.mf){var m=String(c.mf).trim().charAt(0).toUpperCase();c.mf=(m==='M'||m==='F')?m:''}
   var full=vals[pi]||'';
-  if(full){c.pkg=normPkg(full);if(c.pkg!==full)c.pkgFull=full}
+  if(full){var cp=crmPkg(full);c.pkg=cp.pkg;if(cp.full)c.pkgFull=cp.full}
   var dates=[],last=-1;
   for(i=pi+1;i<vals.length;i++){
     if(/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(vals[i])){if(dates.length<2)dates.push(vals[i]);last=i}
@@ -2155,9 +2258,9 @@ function campFromCells(cells,fg){
   return c;
 }
 /* Rows become coach bars and campers. Bars with the same fill color share a pod. */
-function parseCampSheet(rows){
+function parseCampSheet(rows,allowLoose){
   var anyFill=rows.some(function(r){return r.cells.some(function(c){return c.t&&!isWhiteFill(c.bg)})});
-  var coaches=[],curC=null,skipped=0,hdr=0;
+  var coaches=[],curC=null,skipped=0,hdr=0,loose=[];
   rows.forEach(function(r){
     var ne=r.cells.filter(function(c){return c.t});
     if(!ne.length)return;
@@ -2169,7 +2272,11 @@ function parseCampSheet(rows){
       if(curC.name)coaches.push(curC);else curC=null;
       return;
     }
-    if(!curC){skipped++;return}
+    if(!curC){
+      /* adding campers: rows with no coach bar above them are fine */
+      if(allowLoose){var lc=campFromCells(r.cells);if(lc.name){loose.push(lc);return}}
+      skipped++;return;
+    }
     var c=campFromCells(r.cells);
     if(!c.name){skipped++;return}
     c.coach=curC.name;
@@ -2189,9 +2296,38 @@ function parseCampSheet(rows){
     p.coachNames=p.coaches.map(function(c){return c.name});
     p.coaches.forEach(function(c){c.campers.forEach(function(k){p.campers.push(k)})});
   });
-  return {pods:pods,skipped:skipped,header:hdr,colored:anyFill};
+  return {pods:pods,skipped:skipped,header:hdr,colored:anyFill,loose:loose};
 }
-var cwHtml='',cwText='',cwPlan=null;
+var cwHtml='',cwText='',cwPlan=null,cwAdd=false;
+var CW_TITLE='Paste the camp list',CW_NOTE=$('#cwnote').textContent,CW_GO='Replace pods and campers';
+/* Add mode: take every camper in the paste (coach bars or not), skip anyone already on this week's list, and put the rest at the top of one group. */
+function cwBuildAdd(rows){
+  var s=cur(),plan=parseCampSheet(rows,true),have={},fresh=[],dupes=[],all=plan.loose.slice();
+  plan.pods.forEach(function(p){p.campers.forEach(function(c){all.push(c)})});
+  s.pods.forEach(function(p){(p.campers||[]).forEach(function(c){var k=normName(c.name),k2=normName(niceName(c.name));if(k)have[k]=1;if(k2)have[k2]=1})});   /* "Davis, Hayes" and "Hayes Davis" count as the same camper */
+  all.forEach(function(c){
+    var k=normName(c.name);
+    if(!k)return;
+    if(have[k]){dupes.push(c.name);return}
+    have[k]=1;delete c.coach;fresh.push(c);
+  });
+  return {fresh:fresh,dupes:dupes,header:plan.header,skipped:plan.skipped,dest:(cwPlan&&cwPlan.add&&cwPlan.add.dest)||0};
+}
+function cwRenderAdd(){
+  var s=cur(),a=cwPlan&&cwPlan.add,info=$('#cwinfo'),go=$('#cwgo');
+  if(!a){info.innerHTML='<div class="btm">Copy the camper rows in Excel, then paste them in the box above. Anyone already on this week’s list is skipped.</div>';go.disabled=true;return}
+  if(a.dest>=s.pods.length)a.dest=0;
+  var h='';
+  if(a.fresh.length)h+='<div class="btm ok">✓ '+a.fresh.length+' new camper'+(a.fresh.length===1?'':'s')+' to add: <b>'+a.fresh.map(function(c){return esc(c.name)}).join(', ')+'</b>.</div>';
+  else h+='<div class="btm bad">⚠ No new campers found'+(a.dupes.length?'. Everyone in the paste is already on the list.':'.')+'</div>';
+  if(a.dupes.length)h+='<div class="btm">'+a.dupes.length+' already on the list, skipped: '+a.dupes.map(esc).join(', ')+'.</div>';
+  if(a.header)h+='<div class="btm">A header row was found and ignored.</div>';
+  if(a.skipped)h+='<div class="btm warn">'+a.skipped+' row'+(a.skipped===1?'':'s')+' skipped for having no name.</div>';
+  var ret=[];a.fresh.forEach(function(c){if(hadEarlierBT(s,c.name))ret.push(c.name.split(/\s+/)[0])});
+  if(ret.length)h+='<div class="btm warn">Returning from an earlier week: <b>'+ret.map(esc).join(', ')+'</b>. They show as Wk 2 or higher on the Breakthroughs tab.</div>';
+  if(a.fresh.length)h+='<div class="cwpod"><div class="cwpn"><b>Add to the top of</b><small>Drag a camper by ⠿ to move them to another group or coach afterward.</small></div><label><select data-cwdest="1">'+s.pods.map(function(o,k){return '<option value="'+k+'"'+(a.dest===k?' selected':'')+'>'+esc(o.name)+'</option>'}).join('')+'</select></label></div>';
+  info.innerHTML=h;go.disabled=!a.fresh.length;
+}
 function cwMatch(s,plan){
   var old=s.pods,claimed={};
   plan.pods.forEach(function(pp){
@@ -2202,6 +2338,7 @@ function cwMatch(s,plan){
 }
 function cwRender(){
   var s=cur(),info=$('#cwinfo'),go=$('#cwgo');
+  if(cwAdd){cwRenderAdd();return}
   if(!cwPlan||!cwPlan.pods.length){
     info.innerHTML=(cwPlan?'<div class="btm bad">⚠ No coach names found. A coach is a row with one name filled in with a color.</div>':'');
     go.disabled=true;return;
@@ -2230,13 +2367,17 @@ function cwRender(){
 }
 function cwBuild(){
   var rows=/<tr[\s>]/i.test(cwHtml)?htmlRows(cwHtml):textRows(cwText);
+  if(cwAdd){cwPlan={add:cwBuildAdd(rows)};cwRender();return}
   cwPlan=parseCampSheet(rows);
   cwMatch(cur(),cwPlan);
   cwRender();
 }
-function openCW(){
-  cwHtml='';cwText='';cwPlan=null;
-  $('#cwbox').textContent='';$('#cwinfo').innerHTML='<div class="btm">Copy the camper rows in Excel, then paste them in the box above.</div>';$('#cwgo').disabled=true;
+function openCW(add){
+  cwHtml='';cwText='';cwPlan=null;cwAdd=!!add;
+  $('#cwtitle').textContent=add?'Add campers from Excel':CW_TITLE;
+  $('#cwnote').textContent=add?'In Excel, select the camper rows (the whole list is fine, no header row needed), copy, click the box below and paste. Only campers who are not already on this week’s list are added, to the top of the group you choose. Nothing else changes.':CW_NOTE;
+  $('#cwgo').textContent=add?'Add campers':CW_GO;
+  $('#cwbox').textContent='';$('#cwinfo').innerHTML='<div class="btm">Copy the camper rows in Excel, then paste them in the box above.'+(add?' Anyone already on this week’s list is skipped.':'')+'</div>';$('#cwgo').disabled=true;
   $('#cwdlg').showModal();$('#cwbox').focus();
 }
 $('#cwbox').addEventListener('paste',function(e){
@@ -2248,11 +2389,19 @@ $('#cwbox').addEventListener('paste',function(e){
 });
 $('#cwbox').addEventListener('keydown',function(e){if(!(e.ctrlKey||e.metaKey)&&e.key.length===1)e.preventDefault()});
 $('#cwinfo').addEventListener('change',function(e){
+  if(e.target.dataset&&e.target.dataset.cwdest&&cwPlan&&cwPlan.add){cwPlan.add.dest=+e.target.value;return}
   var i=e.target.dataset&&e.target.dataset.cwk;if(i===undefined||!cwPlan)return;
   cwPlan.pods[+i].keep=+e.target.value;cwRender();
 });
 function cloneCells(cells){var c=clone(cells);c.forEach(function(x){(x.cards||[]).forEach(function(cd){cd.id=uid()})});return c}
 $('#cwgo').onclick=function(){
+  if(cwAdd){
+    var ad=cwPlan&&cwPlan.add;if(!ad||!ad.fresh.length)return;
+    var as=cur(),ap=as.pods[ad.dest]||as.pods[0];if(!ap)return;
+    $('#cwdlg').close();
+    mutate(function(){ap.campers=ad.fresh.concat(ap.campers||[])},'Added '+ad.fresh.length+' camper'+(ad.fresh.length===1?'':'s')+' to the top of '+ap.name+'. Drag them by ⠿ to move them to another group or coach.');
+    return;
+  }
   if(!cwPlan||!cwPlan.pods.length)return;
   var s=cur(),plan=cwPlan;$('#cwdlg').close();
   mutate(function(){
@@ -2315,6 +2464,9 @@ $('#campwrap').addEventListener('input',function(e){
 $('#campwrap').addEventListener('change',function(e){
   var t=e.target,p=t.dataset&&t.dataset.cp;if(!p)return;
   setPath(cur(),p,t.value);touch();save();
+  /* picking a different package by hand drops an add-on label that no longer fits (e.g. "Game Changer: Mental & Vision" after switching to Core) */
+  var pm=/^pods\.(\d+)\.campers\.(\d+)\.pkg$/.exec(p);
+  if(pm){var pc=cur().pods[+pm[1]].campers[+pm[2]];if(pc&&pc.pkgFull&&normPkg(pc.pkgFull)!==pc.pkg){delete pc.pkgFull;renderCamp()}}
   if(campPre!==null){var now=JSON.stringify(state);if(now!==campPre)pushHist(campPre);campPre=null}
   if(/\.coach$/.test(p)){renderCamp();return}
   if(t.classList.contains('campname')||/\.pkg$/.test(p))renderBTGrid();
@@ -2552,7 +2704,7 @@ function hitTl(x,y){
 function clearInd(){document.querySelectorAll('.dropind').forEach(function(n){n.remove()})}
 function updateDrag(){
   if(!D||!D.active)return;
-  var s=cur();
+  var s=gridWin();
   if(D.ghost){D.ghost.style.left=(D.lx-D.offX)+'px';D.ghost.style.top=(D.ly-D.offY)+'px'}
   if(D.kind==='resize'){
     var f=findCard(D.id);if(!f)return;
@@ -2635,7 +2787,8 @@ document.addEventListener('pointercancel',function(){if(D){var d=D;D=null;if(d.a
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&D&&D.active){var d=D;D=null;cleanupDrag(d);render()}});
 
 /* ---- editor ---- */
-var EV_LATEST=1140;
+/* an event may start and end anywhere in this range, even outside the tab's program hours (5:00am to 10:00pm) */
+var EV_EARLIEST=300,EV_LATEST=1320;
 var tplColor=null;
 var dcatPrev='';
 function fillCats(val){
@@ -2796,7 +2949,7 @@ function openEditor(ctx,data){
   $('#dcourse').innerHTML=courseOpts(+$('#dholes').value,data.course||'');
   $('#dcoursetxt').value='';
   if(!isTpl){
-    ['dstart','dend'].forEach(function(id){$('#'+id).min=toHHMM(sess.tStart);$('#'+id).max=toHHMM(Math.max(sess.tEnd,EV_LATEST))});
+    ['dstart','dend'].forEach(function(id){$('#'+id).min=toHHMM(EV_EARLIEST);$('#'+id).max=toHHMM(EV_LATEST)});
     $('#dstart').value=toHHMM(data.start);$('#dend').value=toHHMM(data.end);
   }
   $('#ddel').style.display=(isTpl?ctx.idx!=null:!!ctx.id)?'':'none';
@@ -2824,11 +2977,11 @@ function readEditor(){
   }
   d.segments=segs.length?segs:null;
   var a=fromHHMM($('#dstart').value||toHHMM(s.tStart)),b=fromHHMM($('#dend').value||toHHMM(a+60));
-  a=Math.max(s.tStart,Math.min(a,s.tEnd-15));
-  /* an event can run past the end of its tab, up to 7:00pm, so a 36 hole day fits */
-  b=Math.max(a+15,Math.min(b,Math.max(s.tEnd,EV_LATEST)));
+  /* an event can start or end outside its tab's program hours (a reminder at 12:15, a meeting after the PM tab ends); the grid stretches to show it */
+  a=Math.max(EV_EARLIEST,Math.min(a,EV_LATEST-15));
+  b=Math.max(a+15,Math.min(b,EV_LATEST));
   d.start=a;d.end=b;
-  if(tripCat()&&$('#dtee').value){d.tee=Math.max(s.tStart,Math.min(fromHHMM($('#dtee').value),Math.max(s.tEnd,EV_LATEST)));d.teeLabel=$('#dteelab').value}
+  if(tripCat()&&$('#dtee').value){d.tee=Math.max(EV_EARLIEST,Math.min(fromHHMM($('#dtee').value),EV_LATEST));d.teeLabel=$('#dteelab').value}
   else{d.tee=null;d.teeLabel='Tee time'}
   return d;
 }
@@ -3280,8 +3433,15 @@ function renderNewsPage(){
     var items=news.filter(function(n){return (n.day||0)===i});
     var c='<div class="nday2'+(wkend?' wkend':'')+(items.length?'':' idle')+(isToday(i)?' today':'')+'"><div class="ndh2"><div><b>'+esc(dayName(s,i))+'</b><small>'+esc(dlabel(i))+'</small></div>'+(isToday(i)?'<span class="ntoday">Today</span>':'')+(ed?'<button class="nplus" data-act="addnews" data-kind="news" data-day="'+i+'" aria-label="Add news for '+esc(dayName(s,i))+'">+</button>':'')+'</div>';
     if(!items.length)c+='<div class="nempty">'+(ed?'Nothing yet':'No news')+'</div>';
-    items.forEach(function(it){c+='<div class="ncard'+(ed?' edit':'')+'"'+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'>'+esc(it.text)+'</div>'});
+    items.forEach(function(it){c+='<div class="ncard'+(ed?' edit':'')+'"'+(it.color?' style="--nc:'+ncolorHex(it.color)+'"':'')+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'>'+esc(it.text)+'</div>'});
     return c+'</div>';
+  }
+  /* notes that apply to the whole week (day -1), shown above the day cards; coaches only see this section when there is something in it */
+  var wide=news.filter(function(n){return (n.day||0)===-1});
+  if(ed||wide.length){
+    h+='<div class="nsec"><h3>All week</h3><span class="note">Applies to the whole week</span><span class="sp"></span>'+(ed?'<button class="btn" data-act="addnews" data-kind="news" data-day="-1">+ Add note</button>':'')+'</div>';
+    if(!wide.length)h+='<p class="note">No week-wide notes yet. Click + Add note.</p>';
+    else h+='<div class="nwide">'+wide.map(function(it){return '<div class="ncard'+(ed?' edit':'')+'"'+(it.color?' style="--nc:'+ncolorHex(it.color)+'"':'')+(ed?' data-act="editnews" data-id="'+it.id+'"':'')+'>'+esc(it.text)+'</div>'}).join('')+'</div>';
   }
   h+='<div class="nsec"><h3>This week</h3></div><div class="ndays">';
   for(var i=0;i<5;i++)h+=dayCard(i,false);
@@ -3446,8 +3606,19 @@ function drawNDays(){
     return '<label>'+esc(dayShort(dayName(s,i)))+'<select data-hd="'+i+'"><option value=""'+(v?'':' selected')+'>Full day</option><option value="AM"'+(v==='AM'?' selected':'')+'>AM only</option><option value="PM"'+(v==='PM'?' selected':'')+'>PM only</option></select></label>';
   }).join('');
 }
+/* note colors: '' is the normal blue */
+var NCOLORS=[['','#0B70B8','Blue'],['red','#D12B2B','Red'],['orange','#E08A1E','Orange'],['green','#2E9B57','Green'],['purple','#7A4FD0','Purple'],['gray','#5D6B80','Gray']];
+var ncolor='';
+function ncolorHex(k){var m=NCOLORS.filter(function(c){return c[0]===(k||'')})[0];return m?m[1]:NCOLORS[0][1]}
+function drawNColors(){
+  $('#ncolors').innerHTML=NCOLORS.map(function(c){
+    return '<button type="button" class="ncol'+(c[0]===ncolor?' on':'')+'" data-nc="'+c[0]+'" style="--nc:'+c[1]+'" role="radio" aria-checked="'+(c[0]===ncolor)+'" aria-label="'+c[2]+'" title="'+c[2]+'"></button>';
+  }).join('');
+}
+$('#ncolors').addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-nc]');if(!b)return;ncolor=b.dataset.nc;drawNColors()});
 function syncNews(){
   var pto=$('#nkind').value==='pto';
+  $('#ncolrow').style.display=pto?'none':'';
   $('#ncoachrow').style.display=pto?'':'none';$('#ndaysrow').style.display=pto?'':'none';$('#ndayrow').style.display=pto?'none':'';
   $('#nhint').textContent=pto?'optional':'';
 }
@@ -3457,7 +3628,7 @@ function openNews(id,kind,day){
   $('#nkind').value=it?it.kind:(kind==='pto'?'pto':'news');
   var isPto=$('#nkind').value==='pto';
   $('#ntitle').textContent=(it?'Edit ':'Add ')+(isPto?'PTO':'news');
-  $('#nday').innerHTML=DAYNAMES.map(function(n,i){return '<option value="'+i+'">'+esc(dayName(cur(),i))+'</option>'}).join('');
+  $('#nday').innerHTML='<option value="-1">Whole week</option>'+DAYNAMES.map(function(n,i){return '<option value="'+i+'">'+esc(dayName(cur(),i))+'</option>'}).join('');
   $('#nday').value=String(it?(it.day||0):(+day||0));
   nhalf=it&&it.half?Object.assign({},it.half):{};
   var st=staffIndex(),leads=st.filter(function(x){return x.lead}),others=st.filter(function(x){return !x.lead}),sel=it?it.coach:'';
@@ -3468,6 +3639,7 @@ function openNews(id,kind,day){
     (adminOnlyNames().length?'<optgroup label="Admin staff">'+adminOnlyNames().map(function(n){return '<option value="'+esc(n)+'"'+(n===sel?' selected':'')+'>'+esc(n)+'</option>'}).join('')+'</optgroup>':'');  ndays=it?(it.days||[]).slice():[];
   drawNDays();
   $('#ntext').value=it?it.text:'';
+  ncolor=(it&&it.color)||'';drawNColors();
   $('#ndel').style.display=it?'':'none';
   syncNews();
   $('#ndlg').showModal();
@@ -3479,7 +3651,7 @@ function saveNews(){
   if(kind==='pto'&&!$('#ncoach').value){return}
   var half={};ndays.forEach(function(i){if(nhalf[i])half[i]=nhalf[i]});
   var it={id:nedit||uid(),week:weekOf(cur()),kind:kind,text:text,coach:kind==='pto'?$('#ncoach').value:'',days:kind==='pto'?ndays.slice().sort(function(a,b){return a-b}):[]};
-  if(kind==='pto')it.half=half;else{it.day=+$('#nday').value||0}
+  if(kind==='pto')it.half=half;else{it.day=+$('#nday').value||0;if(ncolor)it.color=ncolor}
   $('#ndlg').close();
   mutate(function(){
     state.news=state.news||[];
@@ -4134,6 +4306,7 @@ document.addEventListener('click',function(e){
   if(a==='bday'){if(mode==='edit')toggleCoachDay(+b.dataset.day,b.dataset.coach);return}
   if(a==='bslotdel'){if(mode==='edit')delBtSlot(+b.dataset.t);return}
   if(a==='bslotadd'){if(mode==='edit')addBtSlot();return}
+  if(a==='btapd'){if(mode==='edit')setApd(cur(),+b.dataset.a,+b.dataset.b);return}
   if(a==='btall'){if(mode==='edit')autoBuildAll();return}
   if(a==='btreset'){if(mode==='edit')resetBT();return}
   if(a==='btweek'){
@@ -4145,7 +4318,8 @@ document.addEventListener('click',function(e){
   }
   if(a==='btpick'){if(mode==='edit')btPick(b.dataset.n);return}
   if(a==='btgender'){if(mode==='edit')btGender(b.dataset.n);return}
-  if(a==='pastecw'){if(mode==='edit')openCW();return}
+  if(a==='pastecw'){if(mode==='edit')openCW(false);return}
+  if(a==='addcw'){if(mode==='edit')openCW(true);return}
   if(a==='vip'){if(mode==='edit')mutate(function(){var c=s.pods[+b.dataset.i].campers[+b.dataset.k];if(c)c.vip=!c.vip});return}
   if(a==='addwitb'){if(mode==='edit')openBT(null,'',+b.dataset.day,{start:+b.dataset.t,coach:'Mike',session:'WIB',len:30});return}
   if(a==='addsess'){customAction('addsess');return}
@@ -4215,7 +4389,28 @@ document.addEventListener('click',function(e){
     return;
   }
   if(a==='pastecamp'){if(mode==='edit')openPaste(+b.dataset.i,b.dataset.coach||null);return}
-  if(a==='delcamper'){mutate(function(){s.pods[+b.dataset.i].campers.splice(+b.dataset.k,1)});return}
+  if(a==='delcamper'){
+    if(mode!=='edit')return;
+    var delPod=s.pods[+b.dataset.i],delK=+b.dataset.k,delRec=delPod&&delPod.campers&&delPod.campers[delK];if(!delRec)return;
+    var delName=String(delRec.name||'').trim(),delBt=delName?(s.bt||[]).filter(function(r){return r&&r.student===delName}).length:0;
+    askConfirm('Delete '+(delName||'this camper')+' from the camp list?'+(delBt?' Their '+delBt+' Breakthrough'+(delBt===1?'':'s')+' will be removed too.':'')+' If they have only withdrawn, use the ⊘ button instead, which strikes the name through and keeps the record. You can press Undo right after.',function(){
+      mutate(function(){
+        delPod.campers.splice(delK,1);
+        if(delName&&!hasCamperNamed(s,delName))s.bt=(s.bt||[]).filter(function(r){return !(r&&r.student===delName)});
+      },(delName||'Camper')+' was deleted.');
+    },'Delete','Delete camper');
+    return;
+  }
+  if(a==='wdcamper'){
+    if(mode!=='edit')return;
+    var wdPod=s.pods[+b.dataset.i],wdRec=wdPod&&wdPod.campers&&wdPod.campers[+b.dataset.k];if(!wdRec)return;
+    var wdName=String(wdRec.name||'').trim(),wdOut=!wdRec.out,wdBt=wdOut&&wdName?(s.bt||[]).filter(function(r){return r&&r.student===wdName}).length:0;
+    mutate(function(){
+      if(wdOut){wdRec.out=true;if(wdName)s.bt=(s.bt||[]).filter(function(r){return !(r&&r.student===wdName)})}
+      else delete wdRec.out;
+    },wdOut?(wdName||'Camper')+' is marked withdrawn. Coaches see the name struck through.'+(wdBt?' Their '+wdBt+' Breakthrough'+(wdBt===1?'':'s')+' were removed. Undo brings them back.':''):(wdName||'Camper')+' is back on the list. Their Breakthroughs were not restored.');
+    return;
+  }
   if(a==='addbt'){if(mode==='edit')openBT(null,b.dataset.stu,+b.dataset.day);return}
   if(a==='editbt'){if(mode==='edit')openBT(b.dataset.id);return}
   if(a==='autobt'){if(mode==='edit')openAuto(b.dataset.stu);return}
@@ -4228,7 +4423,7 @@ document.addEventListener('dblclick',function(e){
   if(mode!=='edit')return;
   var tl=e.target.classList&&e.target.classList.contains('tl')?e.target:null;
   if(!tl)return;
-  var s=cur(),r=tl.getBoundingClientRect();
+  var s=gridWin(),r=tl.getBoundingClientRect();
   var st=snap(s.tStart+(e.clientY-r.top)/PPH*60);
   st=Math.max(s.tStart,Math.min(s.tEnd-60,st));
   openEditor({kind:'card',id:null,i:+tl.dataset.i,j:+tl.dataset.j},{cat:state.categories[0].id,title:'',details:'',zones:[],start:st,end:st+60});

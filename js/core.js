@@ -508,7 +508,7 @@ function buildWorkbook(XLSX,state,opts){
           var idx=(it.days&&it.days.length)?it.days:sess.days.map(function(d,i){return i});
           var hf=it.half||{},anyH=idx.some(function(i){return hf[i]});
           txt='PTO: '+it.coach+' out '+(idx.length===sess.days.length&&!anyH?'all week':idx.map(function(i){return (sess.days[i]||{name:''}).name.slice(0,3)+(hf[i]?' ('+hf[i]+' only)':'')}).join(', '))+(it.text?' - '+it.text:'');
-        }else txt='News ('+['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][it.day||0]+'): '+it.text;
+        }else txt='News ('+(it.day===-1?'All week':['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][it.day||0])+'): '+it.text;
         put(nr+1+k,1,txt,S(k%2?null:'F9FBFE'));merge(nr+1+k,1,nr+1+k,lastC);
       });
     }

@@ -33,7 +33,7 @@ function weekStartIso(wk){
 
 /* Camper details: only these stay in the public schedule. Everything else about a camper lives in camper_private
    and is sent only to staff, or to a coach who enters the 4-digit camper code. */
-var CAMP_PUBLIC=['id','name','coach','pkg','pkgFull'];
+var CAMP_PUBLIC=['id','name','coach','pkg','pkgFull','out'];   /* 'out' = withdrawn, so coaches see the name struck through even before they enter the camper code */
 function eachCamper(sessions,fn){(sessions||[]).forEach(function(s){(s.pods||[]).forEach(function(p){(p.campers||[]).forEach(function(c){fn(c,s)})})})}
 function ensureCamperIds(st){eachCamper(st.sessions,function(c){if(!c.id)c.id=Math.random().toString(36).slice(2,9)})}
 function hasPrivateFields(sessions){
