@@ -5142,16 +5142,24 @@ if(typeof Sortable!=='undefined'){
 /* ---- shared schedule (Supabase): coaches read, staff save ---- */
 var remoteSig='',remoteLoaded=false,pushBlocked=false,pushT,pushing=false,pushAgain=false;
 /* Saving is built so it can never run away: one retry timer at a time, slower and slower retries that stop after 5 failures,
-   no retries from a hidden tab, no retry after errors that retrying cannot fix, and a hard cap of 10 week saves a minute (sync.js). */
-var retryT=null,failN=0,waitVis=false,migTried=false;
+   no retries from a hidden tab, no retry after errors that retrying cannot fix, a cap of 20 writes a minute shared by every tab
+   and 300 per page (sync.js), a stop after repeated "someone else saved first" conflicts, and a limit in the database itself.
+   "saveStopped" is the emergency brake: once set, only a page reload turns saving back on (a reload of the data does not). */
+var retryT=null,failN=0,waitVis=false,migTried=false,saveStopped=false,conflicts=[];
 var BACKOFF=[10000,30000,60000,120000,300000];
+var CONFLICT_MAX=3,CONFLICT_WIN=120000;
+function stopSaving(msg){
+  saveStopped=true;pushBlocked=true;
+  clearTimeout(pushT);clearTimeout(retryT);retryT=null;waitVis=false;
+  toast(msg,false,true);
+}
 function pushSoon(){
-  if(!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
+  if(saveStopped||!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
   clearTimeout(pushT);pushT=setTimeout(doPush,600);
 }
 function doPush(){
   if(pushing){pushAgain=true;return}
-  if(!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
+  if(saveStopped||!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
   clearTimeout(retryT);retryT=null;
   /* a tab nobody is looking at does not save; it makes one attempt when it comes back to the front */
   if(document.hidden){waitVis=true;return}
@@ -5164,14 +5172,25 @@ function doPush(){
 }
 function pushFailed(e){
   var c=e&&e.code;
-  if(c==='40001'){toast('Someone else saved this week first. Loaded the latest version; please redo your last change.',false,true);remoteRefresh(false);return}
+  if(c==='40001'){
+    /* two tabs (or two people) saving the same week over and over would reload and re-save forever: after 3 conflicts in 2 minutes, stop */
+    var now=Date.now();conflicts=conflicts.filter(function(t){return t>now-CONFLICT_WIN});conflicts.push(now);
+    if(conflicts.length>=CONFLICT_MAX){
+      stopSaving('Saving stopped: this week keeps being changed somewhere else at the same time. Close any other tab or device with the planner open in Edit mode, then reload this page.');
+      return;
+    }
+    toast('Someone else saved this week first. Loaded the latest version; please redo your last change.',false,true);remoteRefresh(false);return;
+  }
   if(c==='28000'){lockOut('The staff PIN was changed. Please log in again.');return}
+  if(c==='TRIP'){stopSaving('Saving stopped as a safety measure: this page sent an unusual number of saves. Your changes are kept in this browser. Reload the page to save again, and tell whoever looks after the planner.');return}
   if(c==='RATE'){
-    toast('Saving is paused for a moment (10 saves a minute at most). Your changes are kept and will go out shortly.',false,true);
+    toast('Saving is paused for a moment (20 saves a minute at most, across all your tabs). Your changes are kept and will go out shortly.',false,true);
     retryT=setTimeout(doPush,SYNC.rateWait());return;
   }
+  /* the database itself refused: saving is paused by staff, or its own per-minute limit was reached */
+  if(c==='WPSTP'){stopSaving('Saving to the shared schedule is paused by staff right now. Your changes are kept in this browser. Reload later to save them.');return}
   /* only network drops, timeouts, rate limits and server errors are worth another try; anything else would fail the same way every time */
-  var transient=!c||/^(5\d\d|429|408|57014|53300|53400)$/.test(String(c));
+  var transient=!c||/^(NET|5\d\d|429|408|57014|53300|53400)$/.test(String(c));
   if(!transient){
     pushBlocked=true;
     toast('Couldn’t save to the shared schedule ('+((e&&e.message)||c)+'). Changes stay in this browser. Reload the page to try again.',false,true);
@@ -5231,7 +5250,7 @@ function applyRemote(f,first){
     postLoad();
     SYNC.remember(f.rows,f.settings,f.priv,state);
   }finally{applying=false}
-  remoteSig=SYNC.signature(f);remoteLoaded=true;pushBlocked=false;
+  remoteSig=SYNC.signature(f);rowsSig=SYNC.rowsSignature(f);remoteLoaded=true;pushBlocked=false;
   /* weeks saved before the camper lock still hold every camper detail in their public row: one save moves them into the locked table */
   if(unlocked&&staffPin&&!migTried&&SYNC.needsMigration()){migTried=true;doPush()}
   defaultWeek();
@@ -5254,10 +5273,15 @@ function offerUpload(){
   }else{pushBlocked=false}
 }
 /* a coach's view: the published schedule, plus camper details when a valid camper code is held */
-function fetchForCoach(){
+/* lite (the 30-second check): when the schedule has not changed, answer null and skip the camper-code check, which costs the
+   database a password hash and a write each time; camper details are still re-checked every 5 minutes */
+var rowsSig='',campersAt=0,CAMPERS_EVERY=300000;
+function fetchForCoach(lite){
   return SYNC.fetchPublic().then(function(f){
+    if(lite&&SYNC.rowsSignature(f)===rowsSig&&(!camperCode||Date.now()-campersAt<CAMPERS_EVERY))return null;
     if(!camperCode){camperOK=false;return f}
     return SYNC.fetchCampers(camperCode).then(function(r){
+      campersAt=Date.now();
       if(r&&r.ok){f.campers=r.data||{};camperOK=true}
       else{camperOK=false;if(!(r&&r.locked)){camperCode='';try{sessionStorage.removeItem(CAMPER_KEY)}catch(e){}}}
       return f;
@@ -5286,21 +5310,30 @@ document.addEventListener('click',function(e){
 document.addEventListener('keydown',function(e){
   if(e.key==='Enter'&&e.target&&e.target.id==='campcode'){e.preventDefault();var b=document.querySelector('[data-unlock="camp"]');if(b)b.click()}
 });
+/* one full reload at a time: a second request while one is running shares it instead of starting another */
+var refreshing=null,refreshKind=null;
 function remoteRefresh(first){
   var staff=unlocked&&!!staffPin;
-  return (staff?SYNC.fetchAll(staffPin):fetchForCoach()).then(function(f){
+  if(refreshing&&refreshKind===staff)return refreshing;
+  refreshKind=staff;
+  var p=(staff?SYNC.fetchAll(staffPin):fetchForCoach()).then(function(f){
+    if(staff!==(unlocked&&!!staffPin))return;   /* logged in or out while this was loading: its data is for the other view */
     if(staff&&SYNC.isEmpty(f))offerUpload();
     else applyRemote(f,first);
   }).catch(function(e){
     if(staff&&e&&e.code==='28000'){lockOut('The staff PIN was changed. Please log in again.');return}
     pushBlocked=true;
     toast(staff?'Couldn’t reach the shared schedule. Showing this browser’s copy; changes will not be shared until you reload.':'Couldn’t reach the shared schedule. Showing the last copy on this device.',false,true);
-  });
+  }).then(function(){if(refreshing===p){refreshing=null;refreshKind=null}});
+  refreshing=p;
+  return p;
 }
 /* coaches pick up the staff's changes on their own, every 30 seconds and whenever the page comes back to the front */
+var polling=false;
 function pollRemote(){
-  if(unlocked||document.hidden||!SYNC.enabled)return;
-  fetchForCoach().then(function(f){if(!unlocked&&SYNC.signature(f)!==remoteSig)applyRemote(f,false)}).catch(function(){});
+  if(unlocked||document.hidden||!SYNC.enabled||polling||refreshing)return;
+  polling=true;
+  fetchForCoach(true).then(function(f){if(f&&!unlocked&&SYNC.signature(f)!==remoteSig)applyRemote(f,false)}).catch(function(){}).then(function(){polling=false});
 }
 setInterval(pollRemote,30000);
 document.addEventListener('visibilitychange',pollRemote);

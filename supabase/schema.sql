@@ -8,6 +8,10 @@
 --   staff_private     one row only staff can touch (Analytics PIN hash, tee-time requests)
 --   staff_secrets     the staff edit PIN, stored as a bcrypt hash
 -- Coaches READ with the public (anon) key. Staff WRITE through PIN-checked functions. Nobody writes tables directly.
+--
+-- Re-running this file re-grants execute on the staff functions (the grant near the end). If you revoked execute to stop
+-- runaway saving, deploy the fixed app first, then re-run this file, then camper_lock.sql. Next time, use the pause
+-- switch instead of revoking:  update public.save_guard set paused = true where id = 1;   (see "save gate" below)
 
 create extension if not exists pgcrypto;
 
@@ -69,6 +73,41 @@ create policy settings_read on public.planner_settings for select to anon, authe
 revoke all on public.staff_private, public.staff_secrets from anon, authenticated;
 revoke insert, update, delete on public.weeks, public.planner_settings from anon, authenticated;
 
+-- ---------------------------------------------------------------- save gate (emergency brake for runaway saving)
+-- Every staff function below passes this gate first, BEFORE the PIN check (the PIN check is a deliberately slow bcrypt hash,
+-- so a refused call costs the database almost nothing). It does two things:
+--   1. a pause switch:   update public.save_guard set paused = true  where id = 1;   -- stop all staff saves/loads now
+--                        update public.save_guard set paused = false where id = 1;   -- turn them back on
+--      Use this instead of revoking execute on the functions.
+--   2. a limit on staff calls per minute across ALL browsers (default 120). Past it, calls are refused with code 53400
+--      until the minute is over. The app waits and retries a few times, slower each time, then stops.
+--      Raise or lower it with:  update public.save_guard set max_per_min = 200 where id = 1;
+create table if not exists public.save_guard (
+  id           integer primary key default 1 check (id = 1),
+  paused       boolean not null default false,
+  max_per_min  integer not null default 120,
+  window_start timestamptz not null default now(),
+  calls        integer not null default 0
+);
+insert into public.save_guard (id) values (1) on conflict do nothing;
+alter table public.save_guard enable row level security;
+revoke all on public.save_guard from anon, authenticated;
+
+create or replace function public._save_gate() returns void
+language plpgsql security definer set search_path = public, extensions as $$
+declare g public.save_guard%rowtype;
+begin
+  update public.save_guard
+     set calls        = case when window_start < now() - interval '1 minute' then 1 else calls + 1 end,
+         window_start = case when window_start < now() - interval '1 minute' then now() else window_start end
+   where id = 1
+  returning * into g;
+  if not found then return; end if;
+  if g.paused then raise exception 'saving to the shared schedule is paused' using errcode = 'WPSTP'; end if;
+  if g.calls > g.max_per_min then raise exception 'too many saves this minute; try again shortly' using errcode = '53400'; end if;
+end $$;
+revoke all on function public._save_gate() from public, anon, authenticated;
+
 -- ---------------------------------------------------------------- PIN-checked functions (staff only)
 create or replace function public._pin_ok(p_pin text) returns boolean
 language sql security definer set search_path = public, extensions as $$
@@ -85,6 +124,7 @@ $$;
 create or replace function public.staff_get_all(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   return jsonb_build_object(
     'weeks',    coalesce((select jsonb_agg(to_jsonb(w) order by w.week_start desc nulls last) from weeks w), '[]'),
@@ -102,6 +142,7 @@ create or replace function public.staff_save_week(
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   select version into v from weeks where week_key = p_week_key for update;
   if not found then
@@ -122,6 +163,7 @@ end $$;
 create or replace function public.staff_delete_week(p_pin text, p_week_key text) returns void
 language plpgsql security definer set search_path = public, extensions as $$
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   delete from weeks where week_key = p_week_key;
 end $$;
@@ -130,6 +172,7 @@ create or replace function public.staff_save_settings(p_pin text, p_data jsonb) 
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   update planner_settings set data = p_data, version = version + 1, updated_at = now() where id = 1 returning version into v;
   return v;
@@ -139,6 +182,7 @@ create or replace function public.staff_save_private(p_pin text, p_data jsonb) r
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   update staff_private set data = p_data, version = version + 1, updated_at = now() where id = 1 returning version into v;
   return v;
@@ -159,10 +203,13 @@ grant execute on function
   public.staff_save_private(text,jsonb), public.staff_set_pin(text,text)
 to anon, authenticated;
 
--- ---------------------------------------------------------------- realtime (coaches see changes without refreshing)
+-- ---------------------------------------------------------------- realtime: OFF for these tables
+-- The app never opens a realtime connection: coaches check for changes every 30 seconds instead (js/app.js pollRemote).
+-- Leaving the tables in the realtime publication made the database stream every save of a large week row for nobody,
+-- which adds load on each save. Taking them out changes nothing in the app.
 do $$ begin
-  alter publication supabase_realtime add table public.weeks;
-exception when duplicate_object then null; end $$;
+  alter publication supabase_realtime drop table public.weeks;
+exception when undefined_object then null; end $$;
 do $$ begin
-  alter publication supabase_realtime add table public.planner_settings;
-exception when duplicate_object then null; end $$;
+  alter publication supabase_realtime drop table public.planner_settings;
+exception when undefined_object then null; end $$;

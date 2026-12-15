@@ -4,7 +4,7 @@
 --   tables    camper_private, camper_guard
 --   functions camper_details, camper_staff_get, camper_staff_save, camper_staff_delete, camper_staff_set_code
 -- It does NOT alter, replace or drop anything that already exists (no other tables, functions, policies,
--- extensions or settings). It only READS the app's own helper public._pin_ok() from schema.sql.
+-- extensions or settings). It only CALLS the app's own helpers public._pin_ok() and public._save_gate() from schema.sql.
 -- If any of these names already exists and was not created by this script, it stops with an error
 -- BEFORE changing anything, so another site in the same Supabase project can never be overwritten.
 --
@@ -33,6 +33,9 @@ begin
   end loop;
   if to_regprocedure('public._pin_ok(text)') is null then
     raise exception 'Run schema.sql first (public._pin_ok is missing).';
+  end if;
+  if to_regprocedure('public._save_gate()') is null then
+    raise exception 'Re-run the latest schema.sql first (public._save_gate is missing).';
   end if;
 end $$;
 
@@ -72,6 +75,7 @@ end $$;
 create or replace function public.camper_staff_get(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   return coalesce((select jsonb_object_agg(week_key, data) from camper_private), '{}');
 end $$;
@@ -80,6 +84,7 @@ end $$;
 create or replace function public.camper_staff_save(p_pin text, p_week_key text, p_data jsonb) returns void
 language plpgsql security definer set search_path = public, extensions as $$
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   insert into camper_private (week_key, data) values (p_week_key, coalesce(p_data, '{}'))
   on conflict (week_key) do update set data = excluded.data, updated_at = now();
@@ -89,6 +94,7 @@ end $$;
 create or replace function public.camper_staff_delete(p_pin text, p_week_key text) returns void
 language plpgsql security definer set search_path = public, extensions as $$
 begin
+  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   delete from camper_private where week_key = p_week_key;
 end $$;
@@ -109,7 +115,10 @@ begin
            locked_until = case when g.fails >= 5 then now() + interval '15 minutes' else null end where id = 1;
     return jsonb_build_object('ok', false, 'locked', g.fails >= 5);
   end if;
-  update camper_guard set fails = 0, window_start = null, locked_until = null where id = 1;
+  -- only write when there is something to reset: coaches' pages check the code regularly, and a write on every check adds up
+  if g.fails <> 0 or g.window_start is not null or g.locked_until is not null then
+    update camper_guard set fails = 0, window_start = null, locked_until = null where id = 1;
+  end if;
   return jsonb_build_object('ok', true, 'data', coalesce(
     (select jsonb_object_agg(c.week_key, c.data) from camper_private c join weeks w on w.week_key = c.week_key where w.published or w.published_range), '{}'));
 end $$;

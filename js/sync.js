@@ -12,17 +12,57 @@ var PRIVATE_KEYS=['analyticsPin','tee','extraTrips','transMode'];   /* staff-onl
 var LOCAL_KEYS=['active','updatedAt','fromApp'];
 
 function clone(o){return JSON.parse(JSON.stringify(o))}
+var TIMEOUT_MS=20000;
 function req(method,path,body){
   var h={apikey:CFG.key,'Content-Type':'application/json'};
-  return fetch(CFG.url+path,{method:method,headers:h,body:body===undefined?undefined:JSON.stringify(body)}).then(function(r){
+  /* a request that hangs is cut off after 20 s, so slow answers can never pile up behind each other */
+  var ac=typeof AbortController!=='undefined'?new AbortController():null,tm=ac?setTimeout(function(){ac.abort()},TIMEOUT_MS):null;
+  return fetch(CFG.url+path,{method:method,headers:h,body:body===undefined?undefined:JSON.stringify(body),signal:ac?ac.signal:undefined}).then(function(r){
     return r.text().then(function(t){
       var j=null;try{j=t?JSON.parse(t):null}catch(e){}
       if(!r.ok){var err=new Error((j&&j.message)||('HTTP '+r.status));err.code=(j&&j.code)||String(r.status);throw err}
       return j;
     });
-  });
+  },function(e){
+    /* network drop or timeout: give it a code the app knows is worth one more (slow) try */
+    var err=new Error(e&&e.name==='AbortError'?'The shared schedule took too long to answer':'Network error');err.code='NET';throw err;
+  }).then(function(j){if(tm)clearTimeout(tm);return j},function(e){if(tm)clearTimeout(tm);throw e});
 }
 function rpc(name,args){return req('POST','/rest/v1/rpc/'+name,args)}
+
+/* ---- write budget: the hard stop that keeps a bug from ever hammering the database ----
+   Every write (week, camper details, settings, staff-only data, deletes) takes a slot first.
+   - at most WRITE_MAX writes in any 60 seconds, shared by EVERY tab of the planner open on this computer
+   - at most SESSION_MAX writes for the life of one page; past that, saving stops until the page is reloaded
+   The database has its own limit as well (save_gate in schema.sql), for browsers still running an old copy of this file. */
+var WRITE_MAX=20,WRITE_WIN=60000,SESSION_MAX=300,BUDGET_KEY='wp-write-stamps';
+var ownStamps=[],sessionWrites=0,tripped=false;
+function recent(a){var n=Date.now(),t=n-WRITE_WIN;return (Array.isArray(a)?a:[]).filter(function(x){return typeof x==='number'&&x>t&&x<=n+1000})}
+/* the busier of: every tab's writes (shared through localStorage) and this tab's own (kept in memory, so clearing storage cannot reset it) */
+function loadStamps(){
+  var shared=null;try{shared=JSON.parse(localStorage.getItem(BUDGET_KEY)||'null')}catch(e){}
+  shared=recent(shared);ownStamps=recent(ownStamps);
+  return shared.length>=ownStamps.length?shared:ownStamps.slice();
+}
+function takeSlot(){
+  if(tripped)return 'TRIP';
+  var a=loadStamps();
+  if(a.length>=WRITE_MAX)return 'RATE';
+  if(++sessionWrites>SESSION_MAX){tripped=true;return 'TRIP'}
+  var n=Date.now();a.push(n);ownStamps.push(n);
+  try{localStorage.setItem(BUDGET_KEY,JSON.stringify(a))}catch(e){}
+  return '';
+}
+function rateWait(){var a=loadStamps();return a.length>=WRITE_MAX?Math.max(1000,a[a.length-WRITE_MAX]+WRITE_WIN-Date.now()+500):1000}
+function budgetErr(c){
+  var e=new Error(c==='TRIP'?'Saving stopped: this page sent '+SESSION_MAX+' saves without a reload':'Too many saves in a minute');e.code=c;return e;
+}
+/* every write goes through here, so nothing can skip the budget */
+function write(name,args){
+  var c=takeSlot();
+  if(c)return Promise.reject(budgetErr(c));
+  return rpc(name,args);
+}
 
 function weekKeyOf(sess){var m=/week of\s*([\d\/\.\-]+)/i.exec(sess.title||'');return m?m[1]:'No week label'}
 function weekStartIso(wk){
@@ -125,12 +165,6 @@ function decompose(st){
   return {weeks:weeks,settings:settings,priv:priv,camp:camp};
 }
 
-/* hard cap: at most MAX_SAVES week saves in any 60 seconds from this page, however they were triggered */
-var MAX_SAVES=10,stamps=[];
-function pruneStamps(){var t=Date.now()-60000;stamps=stamps.filter(function(x){return x>t})}
-function takeSlot(){pruneStamps();if(stamps.length>=MAX_SAVES)return false;stamps.push(Date.now());return true}
-function rateWait(){pruneStamps();return stamps.length?Math.max(1000,stamps[0]+60000-Date.now()+500):1000}
-function rateErr(){var e=new Error('Too many saves in a minute');e.code='RATE';return e}
 var versions={},sentWeeks={},sentCamp={},legacy=false,sentSettings=null,sentPriv=null,settingsSeen=null;
 function remember(rows,settingsRow,privateRow,st){
   versions={};sentWeeks={};sentCamp={};legacy=false;
@@ -173,13 +207,19 @@ window.SYNC={
   /* true when some week still has camper details in its public row (saved before the lock existed); the next staff save cleans it */
   needsMigration:function(){return legacy},
   rateWait:rateWait,
+  /* true once this page hit its lifetime save limit: nothing more is sent until a reload */
+  isTripped:function(){return tripped},
   verify:function(pin){return rpc('staff_verify',{p_pin:pin}).then(function(ok){return ok===true})},
   compose:compose,
   remember:remember,
   isEmpty:function(f){return !(f.rows&&f.rows.length)&&!(f.settings&&f.settings.data&&Object.keys(f.settings.data).length)},
   /* a short fingerprint of what the server holds, so a refresh only redraws when something changed */
   signature:function(f){
-    return (f.rows||[]).map(function(r){return r.week_key+':'+r.version+':'+(r.published?1:0)+(r.published_range?1:0)}).join('|')+'#'+((f.settings&&f.settings.version)||0)+'#'+((f.priv&&f.priv.version)||0)+'#'+(f.campers?hash(JSON.stringify(f.campers)):'');
+    return window.SYNC.rowsSignature(f)+'#'+(f.campers?hash(JSON.stringify(f.campers)):'');
+  },
+  /* the same fingerprint without camper details, so a coach's page can tell "nothing changed" before asking for them */
+  rowsSignature:function(f){
+    return (f.rows||[]).map(function(r){return r.week_key+':'+r.version+':'+(r.published?1:0)+(r.published_range?1:0)}).join('|')+'#'+((f.settings&&f.settings.version)||0)+'#'+((f.priv&&f.priv.version)||0);
   },
   /* send what changed since the last load/save. Resolves {saved:n}. Rejects with err.code '40001' (someone else saved) or '28000' (bad PIN). */
   push:function(st,pin){
@@ -188,27 +228,26 @@ window.SYNC={
       /* camper details go first, so a week's public row is only cleaned once its private details are safely stored */
       var cj=JSON.stringify(d.camp[k]||{});
       if(cj!==sentCamp[k]&&!(cj==='{}'&&sentCamp[k]===undefined)){
-        jobs.push(function(){return rpc('camper_staff_save',{p_pin:pin,p_week_key:k,p_data:d.camp[k]||{}}).then(function(){sentCamp[k]=cj})});
+        jobs.push(function(){return write('camper_staff_save',{p_pin:pin,p_week_key:k,p_data:d.camp[k]||{}}).then(function(){sentCamp[k]=cj})});
       }
       var js=JSON.stringify(d.weeks[k]);
       if(sentWeeks[k]===js)return;
       var w=d.weeks[k],exp=versions[k]!==undefined?versions[k]:0;
       jobs.push(function(){
-        if(!takeSlot())return Promise.reject(rateErr());
-        return rpc('staff_save_week',{p_pin:pin,p_week_key:k,p_week_start:weekStartIso(String(k).replace(/^hrs:/,'')),p_sessions:w.sessions,p_news:w.news,p_coverage:w.coverage,p_trav:w.trav,p_range_hours:w.range_hours,p_published:w.published,p_published_range:w.published_range,p_expected_version:exp}).then(function(v){versions[k]=v;sentWeeks[k]=js});
+        return write('staff_save_week',{p_pin:pin,p_week_key:k,p_week_start:weekStartIso(String(k).replace(/^hrs:/,'')),p_sessions:w.sessions,p_news:w.news,p_coverage:w.coverage,p_trav:w.trav,p_range_hours:w.range_hours,p_published:w.published,p_published_range:w.published_range,p_expected_version:exp}).then(function(v){versions[k]=v;sentWeeks[k]=js});
       });
     });
     /* a week removed in the app is removed from the database; never when nothing is left at all (that would be a bug, not a delete) */
     if(keys.length){
       Object.keys(versions).forEach(function(k){
         if(d.weeks[k])return;
-        jobs.push(function(){return rpc('staff_delete_week',{p_pin:pin,p_week_key:k}).then(function(){return rpc('camper_staff_delete',{p_pin:pin,p_week_key:k})}).then(function(){delete versions[k];delete sentWeeks[k];delete sentCamp[k]})});
+        jobs.push(function(){return write('staff_delete_week',{p_pin:pin,p_week_key:k}).then(function(){return write('camper_staff_delete',{p_pin:pin,p_week_key:k})}).then(function(){delete versions[k];delete sentWeeks[k];delete sentCamp[k]})});
       });
     }
     var sj=JSON.stringify(d.settings);
-    if(sj!==sentSettings)jobs.push(function(){return rpc('staff_save_settings',{p_pin:pin,p_data:d.settings}).then(function(){sentSettings=sj})});
+    if(sj!==sentSettings)jobs.push(function(){return write('staff_save_settings',{p_pin:pin,p_data:d.settings}).then(function(){sentSettings=sj})});
     var pj=JSON.stringify(d.priv);
-    if(pj!==sentPriv)jobs.push(function(){return rpc('staff_save_private',{p_pin:pin,p_data:d.priv}).then(function(){sentPriv=pj})});
+    if(pj!==sentPriv)jobs.push(function(){return write('staff_save_private',{p_pin:pin,p_data:d.priv}).then(function(){sentPriv=pj})});
     var n=0;
     return jobs.reduce(function(p,j){return p.then(j).then(function(){n++})},Promise.resolve()).then(function(){return {saved:n}});
   }
