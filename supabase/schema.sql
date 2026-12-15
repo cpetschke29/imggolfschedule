@@ -74,8 +74,8 @@ revoke all on public.staff_private, public.staff_secrets from anon, authenticate
 revoke insert, update, delete on public.weeks, public.planner_settings from anon, authenticated;
 
 -- ---------------------------------------------------------------- save gate (emergency brake for runaway saving)
--- Every staff function below passes this gate first, BEFORE the PIN check (the PIN check is a deliberately slow bcrypt hash,
--- so a refused call costs the database almost nothing). It does two things:
+-- Every staff function checks the PIN through _pin_ok(), and _pin_ok() passes this gate first, BEFORE the slow bcrypt hash,
+-- so a refused call costs the database almost nothing. It does two things:
 --   1. a pause switch:   update public.save_guard set paused = true  where id = 1;   -- stop all staff saves/loads now
 --                        update public.save_guard set paused = false where id = 1;   -- turn them back on
 --      Use this instead of revoking execute on the functions.
@@ -109,10 +109,13 @@ end $$;
 revoke all on function public._save_gate() from public, anon, authenticated;
 
 -- ---------------------------------------------------------------- PIN-checked functions (staff only)
+-- every staff function (here and in camper_lock.sql) starts with this check, so the save gate lives here, ahead of the slow hash
 create or replace function public._pin_ok(p_pin text) returns boolean
-language sql security definer set search_path = public, extensions as $$
-  select exists (select 1 from staff_secrets where id = 1 and pin_hash = crypt(coalesce(p_pin, ''), pin_hash));
-$$;
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  perform public._save_gate();
+  return exists (select 1 from staff_secrets where id = 1 and pin_hash = crypt(coalesce(p_pin, ''), pin_hash));
+end $$;
 revoke all on function public._pin_ok(text) from public, anon, authenticated;
 
 create or replace function public.staff_verify(p_pin text) returns boolean
@@ -124,7 +127,6 @@ $$;
 create or replace function public.staff_get_all(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 begin
-  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   return jsonb_build_object(
     'weeks',    coalesce((select jsonb_agg(to_jsonb(w) order by w.week_start desc nulls last) from weeks w), '[]'),
@@ -142,7 +144,6 @@ create or replace function public.staff_save_week(
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
-  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   select version into v from weeks where week_key = p_week_key for update;
   if not found then
@@ -163,7 +164,6 @@ end $$;
 create or replace function public.staff_delete_week(p_pin text, p_week_key text) returns void
 language plpgsql security definer set search_path = public, extensions as $$
 begin
-  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   delete from weeks where week_key = p_week_key;
 end $$;
@@ -172,7 +172,6 @@ create or replace function public.staff_save_settings(p_pin text, p_data jsonb) 
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
-  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   update planner_settings set data = p_data, version = version + 1, updated_at = now() where id = 1 returning version into v;
   return v;
@@ -182,7 +181,6 @@ create or replace function public.staff_save_private(p_pin text, p_data jsonb) r
 language plpgsql security definer set search_path = public, extensions as $$
 declare v integer;
 begin
-  perform public._save_gate();
   if not public._pin_ok(p_pin) then raise exception 'bad pin' using errcode = '28000'; end if;
   update staff_private set data = p_data, version = version + 1, updated_at = now() where id = 1 returning version into v;
   return v;
