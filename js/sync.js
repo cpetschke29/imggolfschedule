@@ -125,6 +125,12 @@ function decompose(st){
   return {weeks:weeks,settings:settings,priv:priv,camp:camp};
 }
 
+/* hard cap: at most MAX_SAVES week saves in any 60 seconds from this page, however they were triggered */
+var MAX_SAVES=10,stamps=[];
+function pruneStamps(){var t=Date.now()-60000;stamps=stamps.filter(function(x){return x>t})}
+function takeSlot(){pruneStamps();if(stamps.length>=MAX_SAVES)return false;stamps.push(Date.now());return true}
+function rateWait(){pruneStamps();return stamps.length?Math.max(1000,stamps[0]+60000-Date.now()+500):1000}
+function rateErr(){var e=new Error('Too many saves in a minute');e.code='RATE';return e}
 var versions={},sentWeeks={},sentCamp={},legacy=false,sentSettings=null,sentPriv=null,settingsSeen=null;
 function remember(rows,settingsRow,privateRow,st){
   versions={};sentWeeks={};sentCamp={};legacy=false;
@@ -166,6 +172,7 @@ window.SYNC={
   fetchCampers:function(code){return rpc('camper_details',{p_code:String(code||'')})},
   /* true when some week still has camper details in its public row (saved before the lock existed); the next staff save cleans it */
   needsMigration:function(){return legacy},
+  rateWait:rateWait,
   verify:function(pin){return rpc('staff_verify',{p_pin:pin}).then(function(ok){return ok===true})},
   compose:compose,
   remember:remember,
@@ -187,6 +194,7 @@ window.SYNC={
       if(sentWeeks[k]===js)return;
       var w=d.weeks[k],exp=versions[k]!==undefined?versions[k]:0;
       jobs.push(function(){
+        if(!takeSlot())return Promise.reject(rateErr());
         return rpc('staff_save_week',{p_pin:pin,p_week_key:k,p_week_start:weekStartIso(String(k).replace(/^hrs:/,'')),p_sessions:w.sessions,p_news:w.news,p_coverage:w.coverage,p_trav:w.trav,p_range_hours:w.range_hours,p_published:w.published,p_published_range:w.published_range,p_expected_version:exp}).then(function(v){versions[k]=v;sentWeeks[k]=js});
       });
     });

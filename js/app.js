@@ -5141,6 +5141,10 @@ if(typeof Sortable!=='undefined'){
 }
 /* ---- shared schedule (Supabase): coaches read, staff save ---- */
 var remoteSig='',remoteLoaded=false,pushBlocked=false,pushT,pushing=false,pushAgain=false;
+/* Saving is built so it can never run away: one retry timer at a time, slower and slower retries that stop after 5 failures,
+   no retries from a hidden tab, no retry after errors that retrying cannot fix, and a hard cap of 10 week saves a minute (sync.js). */
+var retryT=null,failN=0,waitVis=false,migTried=false;
+var BACKOFF=[10000,30000,60000,120000,300000];
 function pushSoon(){
   if(!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
   clearTimeout(pushT);pushT=setTimeout(doPush,600);
@@ -5148,13 +5152,43 @@ function pushSoon(){
 function doPush(){
   if(pushing){pushAgain=true;return}
   if(!unlocked||!staffPin||pushBlocked||!remoteLoaded)return;
+  clearTimeout(retryT);retryT=null;
+  /* a tab nobody is looking at does not save; it makes one attempt when it comes back to the front */
+  if(document.hidden){waitVis=true;return}
   pushing=true;
-  SYNC.push(state,staffPin).catch(function(e){
-    if(e.code==='40001'){toast('Someone else saved this week first. Loaded the latest version; please redo your last change.',false,true);remoteRefresh(false)}
-    else if(e.code==='28000'){lockOut('The staff PIN was changed. Please log in again.')}
-    else{toast('Couldn’t save to the shared schedule. Trying again…',false,true);setTimeout(doPush,10000)}
-  }).then(function(){pushing=false;if(pushAgain){pushAgain=false;doPush()}});
+  var p;try{p=SYNC.push(state,staffPin)}catch(err){p=Promise.reject(err)}
+  p.then(function(){failN=0;return true},function(e){pushFailed(e);return false}).then(function(ok){
+    pushing=false;
+    if(pushAgain){pushAgain=false;if(ok)doPush()}
+  });
 }
+function pushFailed(e){
+  var c=e&&e.code;
+  if(c==='40001'){toast('Someone else saved this week first. Loaded the latest version; please redo your last change.',false,true);remoteRefresh(false);return}
+  if(c==='28000'){lockOut('The staff PIN was changed. Please log in again.');return}
+  if(c==='RATE'){
+    toast('Saving is paused for a moment (10 saves a minute at most). Your changes are kept and will go out shortly.',false,true);
+    retryT=setTimeout(doPush,SYNC.rateWait());return;
+  }
+  /* only network drops, timeouts, rate limits and server errors are worth another try; anything else would fail the same way every time */
+  var transient=!c||/^(5\d\d|429|408|57014|53300|53400)$/.test(String(c));
+  if(!transient){
+    pushBlocked=true;
+    toast('Couldn’t save to the shared schedule ('+((e&&e.message)||c)+'). Changes stay in this browser. Reload the page to try again.',false,true);
+    return;
+  }
+  failN++;
+  if(failN>BACKOFF.length){
+    toast('Couldn’t save to the shared schedule. Your changes are kept in this browser. Make another change, or reload, to try again.',false,true);
+    return;
+  }
+  var wait=BACKOFF[failN-1];
+  toast('Couldn’t save to the shared schedule. Trying again in '+(wait>=60000?Math.round(wait/60000)+' min':Math.round(wait/1000)+' s')+'.',false,true);
+  retryT=setTimeout(doPush,wait);
+}
+/* back in front: make the one save that was waiting; back online: start fresh after a failed run */
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&waitVis){waitVis=false;doPush()}});
+window.addEventListener('online',function(){if(unlocked&&failN>0){failN=0;doPush()}});
 function lockOut(msg){
   unlocked=false;anOK=false;staffPin='';try{sessionStorage.removeItem(UNLOCK_KEY);sessionStorage.removeItem(PIN_KEY)}catch(e){}
   setMode('coach');remoteRefresh(false);if(msg)toast(msg,false,true);
@@ -5199,7 +5233,7 @@ function applyRemote(f,first){
   }finally{applying=false}
   remoteSig=SYNC.signature(f);remoteLoaded=true;pushBlocked=false;
   /* weeks saved before the camper lock still hold every camper detail in their public row: one save moves them into the locked table */
-  if(unlocked&&staffPin&&SYNC.needsMigration())doPush();
+  if(unlocked&&staffPin&&!migTried&&SYNC.needsMigration()){migTried=true;doPush()}
   defaultWeek();
   if(first&&!unlocked)coachDefaultView();
   render();if(first)afterRender();
