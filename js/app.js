@@ -5172,7 +5172,8 @@ function doPush(){
 }
 function pushFailed(e){
   var c=e&&e.code;
-  if(c==='40001'){
+  /* WPCON = "someone else saved this week first" (it used to be 40001, which the API server treats as "retry" and re-ran forever) */
+  if(c==='40001'||c==='WPCON'){
     /* two tabs (or two people) saving the same week over and over would reload and re-save forever: after 3 conflicts in 2 minutes, stop */
     var now=Date.now();conflicts=conflicts.filter(function(t){return t>now-CONFLICT_WIN});conflicts.push(now);
     if(conflicts.length>=CONFLICT_MAX){
